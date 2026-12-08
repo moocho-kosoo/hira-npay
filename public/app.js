@@ -301,7 +301,8 @@ async function searchPrices() {
     resultPubYm = data.pubYm;
     $('result-section').classList.remove('hidden');
     renderResults();
-    status.textContent = '총 ' + (data.total ?? resultRows.length).toLocaleString('ko-KR') + '건';
+    const total = data.total ?? resultRows.length;
+    status.textContent = '총 ' + total.toLocaleString('ko-KR') + '건' + (total > 2000 ? ' · 2,000건 초과 시 상위 2,000건만 표시됩니다' : '');
     document.getElementById('result-section').scrollIntoView({ behavior: 'smooth' });
   } catch (e) {
     status.textContent = '조회에 실패했습니다. ' + e.message;

@@ -1,0 +1,147 @@
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif;
+  background: #f4f6f8;
+  color: #222;
+  line-height: 1.5;
+}
+
+header {
+  background: #1a56a8;
+  color: #fff;
+  padding: 20px 16px;
+  text-align: center;
+}
+
+header h1 { margin: 0 0 4px; font-size: 22px; }
+header .subtitle { margin: 0; font-size: 14px; opacity: 0.9; }
+
+main {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 16px 12px 32px;
+}
+
+.card {
+  background: #fff;
+  border: 1px solid #e0e4e8;
+  border-radius: 10px;
+  padding: 16px;
+  margin-bottom: 14px;
+}
+
+.card h2 { margin: 0 0 12px; font-size: 17px; }
+
+.row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.row label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 14px;
+  flex: 1;
+  min-width: 140px;
+}
+
+input[type="text"], select {
+  padding: 9px 10px;
+  border: 1px solid #c8cfd6;
+  border-radius: 6px;
+  font-size: 15px;
+  width: 100%;
+}
+
+#item-query { flex: 1; min-width: 200px; }
+
+button {
+  padding: 9px 16px;
+  border: none;
+  border-radius: 6px;
+  background: #1a56a8;
+  color: #fff;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+button:disabled { opacity: 0.5; cursor: default; }
+
+button.primary { background: #d32f2f; font-weight: bold; }
+
+.hint { color: #666; font-size: 13px; margin: 8px 0 0; }
+.status { color: #1a56a8; font-size: 14px; }
+.hidden { display: none; }
+
+/* 항목 트리 */
+.tree { margin-top: 12px; }
+.tree-node { padding: 2px 0; }
+.tree-children { display: none; }
+.tree-children.open { display: block; }
+.tree-toggle {
+  background: none;
+  color: #333;
+  padding: 2px 6px;
+  font-size: 13px;
+}
+.tree-spacer { display: inline-block; width: 24px; }
+.tree-label {
+  background: none;
+  color: #222;
+  padding: 4px 6px;
+  text-align: left;
+  font-size: 15px;
+}
+.tree-label:hover { background: #eef3fa; }
+.tree-label.selected { background: #dbeafe; font-weight: bold; }
+.badge {
+  font-size: 12px;
+  color: #1a56a8;
+  background: #e3edfb;
+  border-radius: 10px;
+  padding: 1px 8px;
+  margin-left: 4px;
+}
+
+/* 선택 칩 */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.chip {
+  background: #e3edfb;
+  color: #1a56a8;
+  border-radius: 16px;
+  padding: 4px 6px 4px 12px;
+  font-size: 14px;
+}
+.chip button {
+  background: none;
+  color: #1a56a8;
+  padding: 0 4px;
+  font-size: 16px;
+}
+
+/* 결과 */
+.summary { font-size: 15px; margin-bottom: 12px; }
+.controls { margin-bottom: 10px; }
+.controls label { min-width: 160px; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { padding: 8px 6px; border-bottom: 1px solid #e8ebee; text-align: left; }
+th { background: #f0f3f6; white-space: nowrap; }
+td.num { text-align: right; white-space: nowrap; }
+.price-min { color: #d32f2f; font-weight: bold; }
+a { color: #1a56a8; }
+
+.notice ul { margin: 0; padding-left: 20px; font-size: 14px; }
+.notice li { margin-bottom: 6px; }
+
+footer {
+  text-align: center;
+  color: #888;
+  font-size: 13px;
+  padding: 16px;
+}

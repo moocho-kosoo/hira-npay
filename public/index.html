@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>비급여 진료비 조회</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>비급여 진료비 조회</h1>
+  <p class="subtitle">건강보험심사평가원 비급여 진료비용 공시 가격을 병원별로 비교합니다.</p>
+</header>
+
+<main>
+  <section class="card" id="search-section">
+    <h2>1. 항목 찾기</h2>
+    <div class="row">
+      <input type="text" id="item-query" placeholder="항목명을 입력하세요. 예) 임플란트, 도수치료, MRI" autocomplete="off">
+      <button id="item-search-btn" type="button">검색</button>
+    </div>
+    <p class="hint">큰 항목을 고르면 그 아래 세부 항목 전체를 한 번에 조회합니다. (예: 치과임플란트(1치당) → Metal·Gold·PFM·PFG·올세라믹·Zirconia·기타 7개)</p>
+    <div id="item-tree" class="tree"></div>
+    <div id="selected-items" class="chips"></div>
+  </section>
+
+  <section class="card" id="region-section">
+    <h2>2. 지역 선택</h2>
+    <div class="row">
+      <label>시도
+        <select id="sido-select"><option value="">불러오는 중…</option></select>
+      </label>
+      <label>시군구
+        <select id="sggu-select"><option value="">전체</option></select>
+      </label>
+    </div>
+  </section>
+
+  <section class="card" id="query-section">
+    <h2>3. 가격 조회</h2>
+    <div class="row">
+      <button id="price-search-btn" type="button" class="primary">병원별 가격 조회</button>
+      <span id="query-status" class="status"></span>
+    </div>
+  </section>
+
+  <section class="card hidden" id="result-section">
+    <h2>조회 결과</h2>
+    <div id="summary" class="summary"></div>
+    <div class="row controls">
+      <label>정렬
+        <select id="sort-select">
+          <option value="minPrcUp">최저가 낮은 순</option>
+          <option value="minPrcDown">최저가 높은 순</option>
+          <option value="maxPrcUp">최고가 낮은 순</option>
+          <option value="maxPrcDown">최고가 높은 순</option>
+          <option value="yadmNmUp">병원명 가나다 순</option>
+          <option value="yadmNmDown">병원명 가나다 역순</option>
+        </select>
+      </label>
+      <label>병원명 좁히기
+        <input type="text" id="hospital-filter" placeholder="병원명을 입력하세요">
+      </label>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>병원명</th>
+            <th>종별</th>
+            <th>항목</th>
+            <th class="num">최저가</th>
+            <th class="num">최고가</th>
+            <th>주소</th>
+            <th>전화</th>
+          </tr>
+        </thead>
+        <tbody id="result-body"></tbody>
+      </table>
+    </div>
+    <p id="result-empty" class="hint hidden">조건에 맞는 병원이 없습니다.</p>
+  </section>
+
+  <section class="card notice">
+    <h2>꼭 확인하세요</h2>
+    <ul>
+      <li>이 가격은 건강보험심사평가원에 의료기관이 공시한 금액입니다. 실제 진료비는 달라질 수 있으니 <strong>진료 전에 병원에 전화로 꼭 다시 확인</strong>하세요.</li>
+      <li>자료 출처: 건강보험심사평가원 비급여 진료비용 정보. 공시 기준년월은 조회 결과에 표시됩니다.</li>
+      <li>이 도구는 개인 가격 비교용입니다. 상업적 환자 유인·알선이나 불법광고 목적 사용은 의료법 처벌 대상이 될 수 있습니다.</li>
+    </ul>
+  </section>
+</main>
+
+<footer>
+  만든 사람 kosoo · <a href="mailto:kosoo1024@gmail.com">kosoo1024@gmail.com</a>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

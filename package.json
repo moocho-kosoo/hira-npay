@@ -1,0 +1,1 @@
+{"description":"건강보험심사평가원 비급여 진료비 공시 가격 비교 도구","engines":{"node":">=18"},"license":"UNLICENSED","main":"server.js","name":"hira-npay","private":true,"scripts":{"start":"node server.js"},"version":"1.0.0"}

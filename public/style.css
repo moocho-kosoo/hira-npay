@@ -78,27 +78,24 @@ button.primary { background: #d32f2f; font-weight: bold; }
 .status { color: #1a56a8; font-size: 14px; }
 .hidden { display: none; }
 
-/* 항목 트리 */
-.tree { margin-top: 12px; }
-.tree-node { padding: 2px 0; }
-.tree-children { display: none; }
-.tree-children.open { display: block; }
-.tree-toggle {
-  background: none;
-  color: #333;
-  padding: 2px 6px;
-  font-size: 13px;
+/* 항목 목록 (그룹 전체 행 + 세부 항목 행, 각각 체크박스) */
+.item-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
+.item-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid #d7dee8;
+  border-radius: 10px;
+  background: #fff;
+  cursor: pointer;
 }
-.tree-spacer { display: inline-block; width: 24px; }
-.tree-label {
-  background: none;
-  color: #222;
-  padding: 4px 6px;
-  text-align: left;
-  font-size: 15px;
-}
-.tree-label:hover { background: #eef3fa; }
-.tree-label.selected { background: #dbeafe; font-weight: bold; }
+.item-row.checked { background: #dbeafe; border-color: #1a56a8; }
+.item-check { width: 20px; height: 20px; flex-shrink: 0; accent-color: #0f766e; }
+.item-text { display: flex; flex-direction: column; }
+.item-name { font-size: 16px; font-weight: 500; color: #222; }
+.item-sub { font-size: 12px; color: #666; }
 .badge {
   font-size: 12px;
   color: #1a56a8;

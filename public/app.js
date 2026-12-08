@@ -76,6 +76,27 @@ function leafCodes(node, children) {
   return kids.flatMap((k) => leafCodes(k, children));
 }
 
+// 검색 결과를 납작한 목록으로 만든다: 그룹 행(전체)과 세부 항목 행이 각각
+// 체크박스를 가져서, 폰에서도 세부 항목을 하나씩 직접 고를 수 있다.
+function flatItems() {
+  const { children, roots } = buildTree(treeRows);
+  const list = [];
+  function walk(node, category) {
+    const kids = children.get(node.npayCd) || [];
+    const codes = leafCodes(node, children).map((c) => c.npayCd);
+    list.push({
+      code: node.npayCd,
+      name: node.npayKorNm,
+      isGroup: kids.length > 0,
+      priceCodes: codes,
+      category: category || '',
+    });
+    for (const k of kids) walk(k, node.npayKorNm);
+  }
+  for (const r of roots) walk(r, '');
+  return list;
+}
+
 function renderTree() {
   const box = $('item-tree');
   box.innerHTML = '';
@@ -83,67 +104,60 @@ function renderTree() {
     box.innerHTML = '<p class="hint">검색 결과가 없습니다. 다른 항목명을 입력해 보세요.</p>';
     return;
   }
-  const { children, roots } = buildTree(treeRows);
-  const frag = document.createDocumentFragment();
-
-  function renderNode(node, depth, children) {
-    const kids = children.get(node.npayCd) || [];
-    const isParent = kids.length > 0;
-    const div = document.createElement('div');
-    div.className = 'tree-node';
-    div.style.paddingLeft = depth * 18 + 'px';
-
-    if (isParent) {
-      const toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.className = 'tree-toggle';
-      toggle.textContent = '▸';
-      toggle.addEventListener('click', () => {
-        const body = div.querySelector('.tree-children');
-        const open = body.classList.toggle('open');
-        toggle.textContent = open ? '▾' : '▸';
-      });
-      div.appendChild(toggle);
-    } else {
-      const spacer = document.createElement('span');
-      spacer.className = 'tree-spacer';
-      div.appendChild(spacer);
-    }
-
-    const label = document.createElement('button');
-    label.type = 'button';
-    label.className = 'tree-label';
-    label.textContent = node.npayKorNm;
-    label.title = node.npayCd;
-    const codes = leafCodes(node, children);
-    if (codes.every((c) => selected.has(c.npayCd))) label.classList.add('selected');
-    label.addEventListener('click', () => {
-      const nowAll = codes.every((c) => selected.has(c.npayCd));
+  const list = flatItems();
+  const ul = document.createElement('ul');
+  ul.className = 'item-list';
+  for (const item of list) {
+    const li = document.createElement('li');
+    const label = document.createElement('label');
+    label.className = 'item-row';
+    const checked = item.priceCodes.every((c) => selected.has(c));
+    if (checked) label.classList.add('checked');
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.className = 'item-check';
+    check.checked = checked;
+    check.setAttribute('aria-label', item.name + ' 선택');
+    check.addEventListener('change', () => {
+      const nowAll = item.priceCodes.every((c) => selected.has(c));
       if (nowAll) {
-        for (const c of codes) selected.delete(c.npayCd);
+        for (const c of item.priceCodes) selected.delete(c);
       } else {
-        for (const c of codes) selected.set(c.npayCd, c.npayKorNm);
+        for (const c of item.priceCodes) {
+          const leaf = treeRows.find((r) => r.npayCd === c);
+          selected.set(c, leaf ? leaf.npayKorNm : c);
+        }
       }
       renderSelected();
       renderTree();
     });
-    div.appendChild(label);
-
-    if (isParent) {
+    label.appendChild(check);
+    const text = document.createElement('span');
+    text.className = 'item-text';
+    const name = document.createElement('span');
+    name.className = 'item-name';
+    name.textContent = item.name;
+    text.appendChild(name);
+    if (item.isGroup) {
       const badge = document.createElement('span');
       badge.className = 'badge';
-      badge.textContent = '전체 ' + codes.length + '개';
-      div.appendChild(badge);
-      const childBox = document.createElement('div');
-      childBox.className = 'tree-children';
-      for (const k of kids) childBox.appendChild(renderNode(k, depth + 1, children));
-      div.appendChild(childBox);
+      badge.textContent = '전체';
+      name.appendChild(badge);
+      const sub = document.createElement('span');
+      sub.className = 'item-sub';
+      sub.textContent = '세부 항목 ' + item.priceCodes.length + '개를 한 번에 조회합니다';
+      text.appendChild(sub);
+    } else if (item.category) {
+      const sub = document.createElement('span');
+      sub.className = 'item-sub';
+      sub.textContent = item.category;
+      text.appendChild(sub);
     }
-    return div;
+    label.appendChild(text);
+    li.appendChild(label);
+    ul.appendChild(li);
   }
-
-  for (const r of roots) frag.appendChild(renderNode(r, 0, children));
-  box.appendChild(frag);
+  box.appendChild(ul);
 }
 
 function renderSelected() {

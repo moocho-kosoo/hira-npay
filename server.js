@@ -161,11 +161,10 @@ const server = http.createServer(async (req, res) => {
 
       const rows = [];
       let total = 0;
-      let page = 1;
       const PAGE_SIZE = 100;
       const MAX_ROWS = 2000;
-      while (true) {
-        const data = await hira('/selectNpayDamtPubList.do', {
+      const fetchPage = (page) =>
+        hira('/selectNpayDamtPubList.do', {
           sidoCd,
           sgguCd,
           npayCds: npayCds.join(','),
@@ -176,12 +175,27 @@ const server = http.createServer(async (req, res) => {
           totalRowCount: '0',
           viewPageCount: '5',
         });
-        const list = data.dsNpayDamtPubList || [];
-        total = parseInt((data.dmParam && data.dmParam.totalRowCount) || '0', 10);
-        rows.push(...list);
-        if (list.length < PAGE_SIZE || rows.length >= total || rows.length >= MAX_ROWS) break;
-        page += 1;
+      // 1페이지를 먼저 가져와 전체 건수를 확인한 뒤, 나머지 페이지는
+      // 5개씩 병렬로 가져온다. 기존 순차 수집은 서울 임플란트(7,183건)
+      // 기준 20번 연속 호출로 약 70초가 걸렸다.
+      const first = await fetchPage(1);
+      const firstList = first.dsNpayDamtPubList || [];
+      total = parseInt((first.dmParam && first.dmParam.totalRowCount) || '0', 10);
+      rows.push(...firstList);
+      const pagesNeeded = Math.min(
+        Math.ceil(total / PAGE_SIZE),
+        Math.ceil(MAX_ROWS / PAGE_SIZE)
+      );
+      for (let start = 2; start <= pagesNeeded; start += 5) {
+        const batch = [];
+        for (let p = start; p < Math.min(start + 5, pagesNeeded + 1); p++) {
+          batch.push(fetchPage(p));
+        }
+        const results = await Promise.all(batch);
+        for (const data of results) rows.push(...(data.dsNpayDamtPubList || []));
+        if (rows.length >= MAX_ROWS) break;
       }
+      if (rows.length > MAX_ROWS) rows.length = MAX_ROWS;
       // 공시 기준년월: 가장 많은 행의 pubYm
       const ymCount = {};
       for (const r of rows) if (r.pubYm) ymCount[r.pubYm] = (ymCount[r.pubYm] || 0) + 1;

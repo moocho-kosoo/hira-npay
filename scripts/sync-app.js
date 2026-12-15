@@ -11,12 +11,12 @@ const ROOT = path.join(__dirname, '..');
 const PUB = path.join(ROOT, 'public');
 const APP = path.join(ROOT, 'app', 'www');
 
-const COPY = ['app.js', 'style.css', 'privacy.html', 'sw.js', 'manifest.webmanifest'];
+const COPY = ['app.js', 'style.css', 'privacy.html', 'about.html', 'sw.js', 'manifest.webmanifest'];
 
 function rewriteHtml(html) {
   return html
     // 앱 번들 안에서는 "/" 가 capacitor://localhost 루트이므로 상대 경로가 안전하다.
-    .replace(/(href|src)="\/(style\.css|app\.js|privacy\.html|icons\/[^"]+)"/g, '$1="$2"')
+    .replace(/(href|src)="\/(style\.css|app\.js|privacy\.html|about\.html|icons\/[^"]+)"/g, '$1="$2"')
     .replace(/\n<link rel="manifest" href="[^"]+">/, '')
     .replace(/\n<link rel="canonical" href="[^"]+">/, '')
     .replace(/\n<meta property="og:[^>]+>/g, '')

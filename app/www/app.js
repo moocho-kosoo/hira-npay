@@ -57,6 +57,35 @@ function naverMapUrl(text) {
 function escapeHtml(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+// ---------------- 이용 통계(GA4) ----------------
+// 측정 스니펫(gtag)이 없으면 아무 일도 하지 않고, 통계 전송 실패가 화면 동작을 막지도 않는다.
+function track(name, params) {
+  try {
+    if (typeof window.gtag !== 'function') return;
+    const clean = {};
+    for (const [k, v] of Object.entries(params || {})) {
+      if (v === undefined || v === null || v === '') continue;
+      clean[k] = typeof v === 'number' ? v : String(v).slice(0, 100);
+    }
+    window.gtag('event', name, clean);
+  } catch (e) { /* 통계 실패는 무시 */ }
+}
+
+function currentItemName() {
+  return (state.query.itemNames || []).join(', ');
+}
+
+// 병원 카드·비교표의 전화·길찾기 링크는 화면이 바뀌어도 계속 생기므로 문서에서 한 번만 받는다.
+function initActionTracking() {
+  document.addEventListener('click', (e) => {
+    const el = e.target && e.target.closest ? e.target.closest('[data-track]') : null;
+    if (!el) return;
+    const params = { hospital_name: el.dataset.hospital || '', item_name: el.dataset.item || '' };
+    if (el.dataset.track === 'call') track('hospital_call', params);
+    else if (el.dataset.track === 'directions') track('hospital_directions', params);
+  }, true);
+}
+
 function norm(s) {
   return String(s || '').toLowerCase().replace(/\s+/g, '');
 }
@@ -469,6 +498,11 @@ async function runQuery({ force = false } = {}) {
     writePriceCache(key, data);
     applyResults(data, { ...region, itemNames: [...state.selected.values()].map((v) => v.name) }, {});
     const total = data.total ?? (data.rows || []).length;
+    track('hira_search', {
+      region: [region.sidoNm, region.sgguNm].filter(Boolean).join(' ') || String(region.sidoCd || ''),
+      item_name: currentItemName(),
+      result_count: Number(total) || 0,
+    });
     setStatus('총 ' + total.toLocaleString('ko-KR') + '건' + (total > 2000 ? ' · 상위 2,000건만 표시' : '') + (data.cached ? ' · 서버 캐시' : ''));
     updateUrl(region, codes);
   } catch (e) {
@@ -660,9 +694,9 @@ function hospitalCard(r, med) {
     '<div class="hc-addr">' + escapeHtml(r.addr || '주소 정보 없음') + '</div>' +
     '<div class="hc-actions">' +
       (tel
-        ? '<a class="button" href="' + telHref(tel) + '" aria-label="전화 걸기 ' + escapeHtml(tel) + '">전화 ' + escapeHtml(tel) + '</a>'
+        ? '<a class="button" href="' + telHref(tel) + '" data-track="call" data-hospital="' + escapeHtml(r.yadmNm || '') + '" data-item="' + escapeHtml(r.npayCdNm || '') + '" aria-label="전화 걸기 ' + escapeHtml(tel) + '">전화 ' + escapeHtml(tel) + '</a>'
         : '<span class="button disabled" title="심평원 공시 자료에 전화번호가 없습니다">전화번호 없음</span>') +
-      '<a class="button" href="' + naverMapUrl(r.addr || r.yadmNm) + '" target="_blank" rel="noopener">길찾기</a>' +
+      '<a class="button" href="' + naverMapUrl(r.addr || r.yadmNm) + '" data-track="directions" data-hospital="' + escapeHtml(r.yadmNm || '') + '" data-item="' + escapeHtml(r.npayCdNm || '') + '" target="_blank" rel="noopener">길찾기</a>' +
       '<button type="button" class="button" data-share>공유</button>' +
       '<label class="compare-check"><input type="checkbox" ' + (state.compare.has(id) ? 'checked' : '') + '> 비교</label>' +
     '</div>' +
@@ -726,8 +760,8 @@ function renderCompareTable() {
     line('종별', (r) => escapeHtml(r.clCdNm || '-')) +
     line('항목', (r) => escapeHtml(r.npayCdNm || '-')) +
     line('주소', (r) => escapeHtml(r.addr || '-')) +
-    line('전화', (r) => r.yadmGdTelnoTxt ? '<a class="button small" href="' + telHref(r.yadmGdTelnoTxt) + '">' + escapeHtml(r.yadmGdTelnoTxt) + '</a>' : '<span class="muted">없음</span>') +
-    line('길찾기', (r) => '<a class="button small" href="' + naverMapUrl(r.addr || r.yadmNm) + '" target="_blank" rel="noopener">지도</a>') +
+    line('전화', (r) => r.yadmGdTelnoTxt ? '<a class="button small" href="' + telHref(r.yadmGdTelnoTxt) + '" data-track="call" data-hospital="' + escapeHtml(r.yadmNm || '') + '" data-item="' + escapeHtml(r.npayCdNm || '') + '">' + escapeHtml(r.yadmGdTelnoTxt) + '</a>' : '<span class="muted">없음</span>') +
+    line('길찾기', (r) => '<a class="button small" href="' + naverMapUrl(r.addr || r.yadmNm) + '" data-track="directions" data-hospital="' + escapeHtml(r.yadmNm || '') + '" data-item="' + escapeHtml(r.npayCdNm || '') + '" target="_blank" rel="noopener">지도</a>') +
     line('공유', (r) => '<button type="button" class="button small" data-share-one="' + escapeHtml(rowId(r)) + '">공유</button>') +
     '</tbody>';
   table.innerHTML = head + body;
@@ -873,7 +907,15 @@ function initShareDialog() {
   const dialog = $('share-dialog');
   if (!dialog) return;
   const text = () => shareText(shareRows);
+  // 공유 수단별로 무엇이 실제로 쓰였는지 남긴다 (공유·복사·PNG).
+  const trackShare = (method) => track('hospital_share', {
+    method,
+    hospital_name: shareRows.length === 1 ? (shareRows[0].yadmNm || '') : '',
+    item_name: currentItemName(),
+    count: shareRows.length,
+  });
   $('share-native')?.addEventListener('click', async () => {
+    trackShare('native');
     const payload = { title: shareTitle(), text: text() };
     try {
       if (navigator.share) await navigator.share(payload);
@@ -882,10 +924,12 @@ function initShareDialog() {
     } catch (e) { /* 사용자가 공유 취소 */ }
   });
   $('share-copy')?.addEventListener('click', async () => {
+    trackShare('copy');
     const ok = await copyText(text());
     setStatus(ok ? '공유 문구를 복사했습니다.' : '복사하지 못했습니다. 문구를 길게 눌러 복사해 주세요.');
   });
   $('share-image')?.addEventListener('click', async () => {
+    trackShare('image');
     try {
       const blob = await renderShareImage(shareRows);
       downloadBlob(blob, '비급여-가격비교.png');
@@ -1084,6 +1128,7 @@ async function init() {
   initReport();
   initShareDialog();
   initPwa();
+  initActionTracking();
 
   if (SEO_MODE) {
     // SEO 정적 페이지: 이미 HTML에 최저가 상위 표가 들어 있어 바로 읽을 수 있다.

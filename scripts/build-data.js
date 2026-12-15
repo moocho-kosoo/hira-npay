@@ -15,6 +15,7 @@ const {
   fetchItemCatalog,
   fetchPricePage,
 } = require('../lib/hira');
+const seoContent = require('../lib/seo-content');
 
 const ROOT = path.join(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -135,11 +136,7 @@ function buildItemIndex(items) {
   return { byCode, children };
 }
 
-function esc(s) {
-  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[c]));
-}
+const esc = seoContent.esc;
 
 const won = (n) => (n == null || n === '' ? '-' : Number(n).toLocaleString('ko-KR') + '원');
 
@@ -220,11 +217,14 @@ function renderSeoPage({ page, sidoCd, sidoNm, itemName, snapshot, allPages, sit
 <meta property="og:description" content="${esc(desc)}">
 <meta property="og:url" content="${esc(canonical)}">
 <meta property="og:type" content="article">
+<meta property="og:image" content="${esc(siteUrl)}/icons/icon-512.png">
 <meta name="theme-color" content="#1d6fb8">
+${seoContent.headSnippet()}
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icons/icon-192.png" sizes="192x192">
 <link rel="apple-touch-icon" href="/icons/icon-192.png">
 <link rel="stylesheet" href="/style.css">
+${seoContent.faqJsonLd({ sidoNm, itemName, pubYm: snapshot.pubYm, canonical })}
 <noscript><style>.no-js-hidden{display:none}</style></noscript>
 </head>
 <body data-page="seo">
@@ -248,6 +248,8 @@ function renderSeoPage({ page, sidoCd, sidoNm, itemName, snapshot, allPages, sit
       </table>
     </div>
   </section>
+
+${seoContent.guideSection({ sidoNm, itemName, pubYm: snapshot.pubYm })}
 
   <section class="card">
     <h2>${esc(sidoNm)} ${esc(itemName)} 내 지역에서 찾기</h2>
@@ -302,7 +304,7 @@ function renderSeoPage({ page, sidoCd, sidoNm, itemName, snapshot, allPages, sit
 </main>
 
 <footer>
-  <a href="/">비급여 진료비 조회</a> · <a href="/privacy.html">개인정보처리방침</a> · <button type="button" class="link-btn" id="report-open-footer">정보 오류 신고</button>
+  <a href="/">비급여 진료비 조회</a> · <a href="/about.html">서비스 소개</a> · <a href="/privacy.html">개인정보처리방침</a> · <button type="button" class="link-btn" id="report-open-footer">정보 오류 신고</button>
 </footer>
 
 <div id="compare-bar" class="compare-bar hidden">
@@ -402,6 +404,7 @@ async function buildSeo(items) {
   const today = new Date().toISOString().slice(0, 10);
   const urls = [
     { loc: siteUrl + '/', pri: '1.0', freq: 'weekly' },
+    { loc: siteUrl + '/about.html', pri: '0.4', freq: 'yearly' },
     { loc: siteUrl + '/privacy.html', pri: '0.3', freq: 'yearly' },
     ...done.map((p) => ({ loc: siteUrl + '/r/' + SIDO_SLUG[p.sidoCd] + '/' + p.slug, pri: '0.8', freq: 'weekly' })),
   ];

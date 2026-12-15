@@ -88,6 +88,17 @@ function saveList(key, list) {
 }
 
 // ---------------- 데이터 ----------------
+let metaInfo = null;
+
+async function loadMeta() {
+  if (metaInfo) return metaInfo;
+  try {
+    const res = await fetch(DATA_BASE + '/meta.json');
+    if (res.ok) metaInfo = await res.json();
+  } catch (e) { /* 없으면 기준년월은 조회 결과에서 채운다 */ }
+  return metaInfo;
+}
+
 async function loadRegions() {
   if (state.regions) return state.regions;
   const res = await fetch(DATA_BASE + '/regions.json');
@@ -1004,7 +1015,7 @@ function initReport() {
 function updateSourceDate() {
   const el = $('source-date');
   if (!el) return;
-  const pubYm = state.results && state.results.pubYm;
+  const pubYm = (state.results && state.results.pubYm) || (metaInfo && metaInfo.pubYm);
   el.textContent = pubYm ? '공시 기준 ' + fmtPubYm(pubYm) : '공시 기준 최신';
 }
 
@@ -1117,7 +1128,7 @@ async function init() {
   if (tree) tree.innerHTML = '<p class="hint">항목명을 입력하거나 위 인기 항목을 눌러 주세요.</p>';
 
   try {
-    await Promise.all([loadRegions(), loadCatalog()]);
+    await Promise.all([loadRegions(), loadCatalog(), loadMeta()]);
     await initRegionUI();
     renderPopularChips();
     renderSelected();

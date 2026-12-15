@@ -452,9 +452,25 @@ async function main() {
     generatedAt: new Date().toISOString(),
     source: '건강보험심사평가원 비급여 진료비용 정보 (https://www.hira.or.kr/npay)',
     itemCount: items.count,
+    pubYm: null,
   });
 
-  if (withSeo) await buildSeo(items.items);
+  if (withSeo) {
+    await buildSeo(items.items);
+    // SEO 표본에서 가장 많은 공시 기준년월을 대표값으로 남긴다 (화면 하단 출처 바에 표시)
+    const seoPages = (() => {
+      try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'seo-pages.json'), 'utf8')).pages || []; } catch (e) { return []; }
+    })();
+    const ymCount = {};
+    for (const p of seoPages) if (p.pubYm) ymCount[p.pubYm] = (ymCount[p.pubYm] || 0) + 1;
+    const pubYm = Object.entries(ymCount).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+    if (pubYm) {
+      const metaFile = path.join(DATA_DIR, 'meta.json');
+      const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+      meta.pubYm = pubYm;
+      writeJson(metaFile, meta);
+    }
+  }
   console.log('완료');
 }
 

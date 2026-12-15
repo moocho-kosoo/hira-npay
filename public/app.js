@@ -1,158 +1,307 @@
 'use strict';
 
-// 선택한 항목 코드: Map<code, name>
-const selected = new Map();
-let treeRows = [];
-let resultRows = [];
-let resultPubYm = null;
+// 앱(안드로이드 Capacitor)에서는 공개 서버를 직접 호출하고, 웹에서는 같은 출처를 쓴다.
+const API_BASE = window.Capacitor ? 'https://hira-npay.onrender.com' : '';
+// 지역·항목 정적 데이터: 웹은 서버의 /data, 앱은 번들 안의 data/ 에서 읽는다.
+const DATA_BASE = window.Capacitor ? 'data' : '/data';
+const BOOT = window.__BOOT__ || null;      // SEO 정적 페이지가 심어 둔 초기 데이터
+const SEO_MODE = !!BOOT;
+const PAGE = document.body.dataset.page || 'home';
 
 const $ = (id) => document.getElementById(id);
+const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
+const FAV_KEY = 'hira-favorites-v2';
+const RECENT_KEY = 'hira-recent-v2';
+const REGION_KEY = 'hira-region-v1';
+const PRICE_CACHE_KEY = 'hira-price-cache-v2';
+const PRICE_CACHE_TTL = 12 * 60 * 60 * 1000; // 12시간
+const PRICE_CACHE_MAX = 4;
+
+const POPULAR = [
+  { label: '도수치료', code: 'MX1220000' },
+  { label: '치과임플란트', code: '1180Z010' },
+  { label: 'MRI', code: '1032A' },
+  { label: '체외충격파', code: 'SZ0840000' },
+  { label: '라식', code: '2Z9610001' },
+  { label: '모발이식', code: '1991A' },
+];
+
+const state = {
+  regions: null,
+  catalog: { items: [], byCode: new Map(), children: new Map() },
+  selected: new Map(),      // code → { code, name, priceCodes }
+  results: null,            // { rows, total, pubYm, cached, savedAt }
+  compare: new Set(),       // row id
+  query: { sidoCd: '', sidoNm: '', sgguCd: '', sgguNm: '', itemNames: [] },
+  median: null,
+  loading: false,
+};
+
+// ---------------- 공통 ----------------
 function fmtWon(n) {
-  if (n == null || n === '') return '-';
+  if (n == null || n === '' || Number.isNaN(Number(n))) return '-';
   return Number(n).toLocaleString('ko-KR') + '원';
 }
-
 function fmtPubYm(pubYm) {
-  if (!pubYm || pubYm.length !== 6) return pubYm || '-';
+  if (!pubYm || String(pubYm).length !== 6) return pubYm || '-';
   return pubYm.slice(0, 4) + '년 ' + Number(pubYm.slice(4)) + '월';
 }
-
+function fmtDate(ts) {
+  const d = new Date(ts);
+  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
 function naverMapUrl(text) {
-  return 'https://map.naver.com/v5/search/' + encodeURIComponent(text);
+  return 'https://map.naver.com/v5/search/' + encodeURIComponent(text || '');
+}
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function norm(s) {
+  return String(s || '').toLowerCase().replace(/\s+/g, '');
+}
+function median(nums) {
+  if (!nums.length) return null;
+  const a = [...nums].sort((x, y) => x - y);
+  const mid = Math.floor(a.length / 2);
+  return a.length % 2 ? a[mid] : Math.round((a[mid - 1] + a[mid]) / 2);
+}
+function mean(nums) {
+  if (!nums.length) return null;
+  return Math.round(nums.reduce((s, n) => s + n, 0) / nums.length);
+}
+function pctDiff(value, base) {
+  if (!base || value == null) return null;
+  return Math.round(((value - base) / base) * 1000) / 10;
+}
+function telHref(tel) {
+  return 'tel:' + String(tel || '').replace(/[^0-9+]/g, '');
+}
+function loadList(key) {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch (e) { return []; }
+}
+function saveList(key, list) {
+  try { localStorage.setItem(key, JSON.stringify(list)); } catch (e) { /* 저장 공간 부족 등 무시 */ }
 }
 
-// ---------- 지역 ----------
-async function loadSido() {
-  const res = await fetch('/api/sido');
+// ---------------- 데이터 ----------------
+async function loadRegions() {
+  if (state.regions) return state.regions;
+  const res = await fetch(DATA_BASE + '/regions.json');
+  if (!res.ok) throw new Error('지역 데이터를 불러오지 못했습니다');
+  state.regions = await res.json();
+  return state.regions;
+}
+
+async function loadCatalog() {
+  if (state.catalog.items.length) return state.catalog;
+  const res = await fetch(DATA_BASE + '/items.json');
+  if (!res.ok) throw new Error('항목 데이터를 불러오지 못했습니다');
   const data = await res.json();
-  const sel = $('sido-select');
-  sel.innerHTML = '';
-  for (const s of data.list || []) {
-    const opt = document.createElement('option');
-    opt.value = s.commCd;
-    opt.textContent = s.commCdNm;
-    sel.appendChild(opt);
-  }
-  sel.value = '11'; // 서울 기본 선택
-  await loadSggu();
-}
-
-async function loadSggu() {
-  const sidoCd = $('sido-select').value;
-  const sel = $('sggu-select');
-  sel.innerHTML = '<option value="">전체</option>';
-  if (!sidoCd) return;
-  const res = await fetch('/api/sggu?sidoCd=' + encodeURIComponent(sidoCd));
-  const data = await res.json();
-  for (const s of data.list || []) {
-    const opt = document.createElement('option');
-    opt.value = s.commCd;
-    opt.textContent = s.commCdNm;
-    sel.appendChild(opt);
-  }
-}
-
-// ---------- 항목 트리 ----------
-// leafYn 표기가 부정확하므로(자식 있는 1180Z010이 leafYn=Y, 실제 가격 있는
-// BC0300QT가 leafYn=N) 자식 존재 여부로만 부모/잎을 판정한다.
-function buildTree(rows) {
-  const byCode = new Map(rows.map((r) => [r.npayCd, r]));
+  const items = data.items || [];
+  const byCode = new Map(items.map((i) => [i.c, i]));
   const children = new Map();
-  for (const r of rows) {
-    if (r.hiNpayCd && byCode.has(r.hiNpayCd)) {
-      if (!children.has(r.hiNpayCd)) children.set(r.hiNpayCd, []);
-      children.get(r.hiNpayCd).push(r);
+  for (const it of items) {
+    if (it.p && byCode.has(it.p)) {
+      if (!children.has(it.p)) children.set(it.p, []);
+      children.get(it.p).push(it.c);
     }
   }
-  const roots = rows.filter((r) => !r.hiNpayCd || !byCode.has(r.hiNpayCd));
-  return { children, roots };
+  state.catalog = { items, byCode, children, priceCodeCache: new Map() };
+  return state.catalog;
 }
 
-// 해당 노드 아래 실제 가격 항목 코드(자식이 없는 노드) 전부 수집
-function leafCodes(node, children) {
-  const kids = children.get(node.npayCd);
-  if (!kids || kids.length === 0) return [node];
-  return kids.flatMap((k) => leafCodes(k, children));
+// 항목 코드 → 실제 가격이 있는 하위 코드들
+function priceCodesFor(code) {
+  const { children, priceCodeCache } = state.catalog;
+  if (priceCodeCache && priceCodeCache.has(code)) return priceCodeCache.get(code);
+  const kids = children.get(code);
+  let out;
+  if (!kids || kids.length === 0) out = [code];
+  else out = kids.flatMap((k) => priceCodesFor(k));
+  if (priceCodeCache) priceCodeCache.set(code, out);
+  return out;
 }
 
-// 검색 결과를 납작한 목록으로 만든다: 그룹 행(전체)과 세부 항목 행이 각각
-// 체크박스를 가져서, 폰에서도 세부 항목을 하나씩 직접 고를 수 있다.
-function flatItems() {
-  const { children, roots } = buildTree(treeRows);
-  const list = [];
-  function walk(node, category) {
-    const kids = children.get(node.npayCd) || [];
-    const codes = leafCodes(node, children).map((c) => c.npayCd);
-    list.push({
-      code: node.npayCd,
-      name: node.npayKorNm,
-      isGroup: kids.length > 0,
-      priceCodes: codes,
-      category: category || '',
-    });
-    for (const k of kids) walk(k, node.npayKorNm);
+function selectedPriceCodes() {
+  const set = new Set();
+  for (const entry of state.selected.values()) {
+    for (const c of entry.priceCodes) set.add(c);
   }
-  for (const r of roots) walk(r, '');
-  return list;
+  return [...set];
 }
 
-function renderTree() {
-  const box = $('item-tree');
+// ---------------- 지역 선택 ----------------
+function fillSidoOptions(regions, selectedCd) {
+  const sel = $('sido-select');
+  if (!sel) return;
+  sel.innerHTML = '';
+  for (const s of regions.sido) {
+    const opt = document.createElement('option');
+    opt.value = s.c;
+    opt.textContent = s.n;
+    sel.appendChild(opt);
+  }
+  sel.value = selectedCd || (regions.sido[0] && regions.sido[0].c) || '';
+}
+
+function fillSgguOptions(regions, sidoCd, selectedCd) {
+  const sel = $('sggu-select');
+  if (!sel) return;
+  sel.innerHTML = '<option value="">전체</option>';
+  for (const s of (regions.sggu[sidoCd] || [])) {
+    const opt = document.createElement('option');
+    opt.value = s.c;
+    opt.textContent = s.n;
+    sel.appendChild(opt);
+  }
+  sel.value = selectedCd || '';
+}
+
+async function initRegionUI() {
+  const regions = await loadRegions();
+  const saved = (() => { try { return JSON.parse(localStorage.getItem(REGION_KEY) || 'null'); } catch (e) { return null; } })();
+  const sidoCd = SEO_MODE ? BOOT.region.sidoCd : (saved && saved.sidoCd) || '11';
+  const sgguCd = SEO_MODE ? '' : (saved && saved.sgguCd) || '';
+  fillSidoOptions(regions, sidoCd);
+  fillSgguOptions(regions, sidoCd, sgguCd);
+  const sidoSel = $('sido-select');
+  if (sidoSel) {
+    sidoSel.addEventListener('change', () => {
+      fillSgguOptions(regions, sidoSel.value, '');
+      rememberRegion();
+      updateQuerySummary();
+    });
+  }
+  const sgguSel = $('sggu-select');
+  if (sgguSel) sgguSel.addEventListener('change', () => { rememberRegion(); updateQuerySummary(); });
+  rememberRegion();
+}
+
+function currentRegion() {
+  const regions = state.regions;
+  const sidoSel = $('sido-select');
+  const sgguSel = $('sggu-select');
+  let sidoCd = sidoSel ? sidoSel.value : SEO_MODE ? BOOT.region.sidoCd : '';
+  const sgguCd = sgguSel ? sgguSel.value : '';
+  const sido = regions && regions.sido.find((s) => s.c === sidoCd);
+  const sggu = regions && sgguCd ? (regions.sggu[sidoCd] || []).find((s) => s.c === sgguCd) : null;
+  return {
+    sidoCd,
+    sidoNm: sido ? sido.n : sidoCd === '11' ? '서울' : '',
+    sgguCd,
+    sgguNm: sggu ? sggu.n : '',
+  };
+}
+
+function rememberRegion() {
+  if (SEO_MODE) return;
+  const r = currentRegion();
+  try { localStorage.setItem(REGION_KEY, JSON.stringify({ sidoCd: r.sidoCd, sgguCd: r.sgguCd })); } catch (e) {}
+}
+
+// ---------------- 항목 검색 ----------------
+function searchCatalog(query) {
+  const n = norm(query);
+  if (!n) return [];
+  const scored = [];
+  for (const it of state.catalog.items) {
+    const path = norm(it.t);
+    if (!path.includes(n)) continue;
+    const leaf = norm(it.n);
+    let score = 4;
+    if (leaf === n) score = 0;
+    else if (leaf.startsWith(n)) score = 1;
+    else if (leaf.includes(n)) score = 2;
+    else score = 3;
+    scored.push({ it, score, depth: (it.t || '').length });
+  }
+  scored.sort((a, b) => a.score - b.score || a.depth - b.depth);
+  return scored.slice(0, 60).map((x) => x.it);
+}
+
+function renderPopularChips() {
+  const box = $('popular-chips');
+  if (!box) return;
   box.innerHTML = '';
-  if (treeRows.length === 0) {
+  const label = document.createElement('span');
+  label.className = 'chip-label';
+  label.textContent = '인기:';
+  box.appendChild(label);
+  for (const p of POPULAR) {
+    if (!state.catalog.byCode.has(p.code)) continue;
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip quick';
+    chip.dataset.code = p.code;
+    chip.textContent = p.label;
+    chip.addEventListener('click', () => {
+      if (state.selected.has(p.code)) state.selected.delete(p.code);
+      else selectItem(p.code);
+      renderSelected();
+      renderTree(searchCatalog($('item-query') ? $('item-query').value : ''));
+    });
+    box.appendChild(chip);
+  }
+}
+
+function selectItem(code) {
+  const it = state.catalog.byCode.get(code);
+  if (!it) return;
+  const priceCodes = priceCodesFor(code);
+  state.selected.set(code, { code, name: it.n, full: it.t, priceCodes, isGroup: priceCodes.length > 1 && priceCodes[0] !== code });
+}
+
+function renderTree(rows) {
+  const box = $('item-tree');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!rows) return;
+  if (rows.length === 0) {
     box.innerHTML = '<p class="hint">검색 결과가 없습니다. 다른 항목명을 입력해 보세요.</p>';
     return;
   }
-  const list = flatItems();
   const ul = document.createElement('ul');
   ul.className = 'item-list';
-  for (const item of list) {
+  for (const it of rows) {
+    const priceCodes = priceCodesFor(it.c);
+    const isGroup = priceCodes.length > 1 && priceCodes[0] !== it.c;
     const li = document.createElement('li');
     const label = document.createElement('label');
     label.className = 'item-row';
-    const checked = item.priceCodes.every((c) => selected.has(c));
+    const checked = state.selected.has(it.c);
     if (checked) label.classList.add('checked');
     const check = document.createElement('input');
     check.type = 'checkbox';
     check.className = 'item-check';
     check.checked = checked;
-    check.setAttribute('aria-label', item.name + ' 선택');
+    check.setAttribute('aria-label', it.n + ' 선택');
     check.addEventListener('change', () => {
-      const nowAll = item.priceCodes.every((c) => selected.has(c));
-      if (nowAll) {
-        for (const c of item.priceCodes) selected.delete(c);
-      } else {
-        for (const c of item.priceCodes) {
-          const leaf = treeRows.find((r) => r.npayCd === c);
-          selected.set(c, leaf ? leaf.npayKorNm : c);
-        }
-      }
+      if (state.selected.has(it.c)) state.selected.delete(it.c);
+      else selectItem(it.c);
       renderSelected();
-      renderTree();
+      renderTree(rows);
     });
     label.appendChild(check);
     const text = document.createElement('span');
     text.className = 'item-text';
     const name = document.createElement('span');
     name.className = 'item-name';
-    name.textContent = item.name;
-    text.appendChild(name);
-    if (item.isGroup) {
+    name.textContent = it.n;
+    if (isGroup) {
       const badge = document.createElement('span');
       badge.className = 'badge';
       badge.textContent = '전체';
       name.appendChild(badge);
-      const sub = document.createElement('span');
-      sub.className = 'item-sub';
-      sub.textContent = '세부 항목 ' + item.priceCodes.length + '개를 한 번에 조회합니다';
-      text.appendChild(sub);
-    } else if (item.category) {
-      const sub = document.createElement('span');
-      sub.className = 'item-sub';
-      sub.textContent = item.category;
-      text.appendChild(sub);
     }
+    text.appendChild(name);
+    const sub = document.createElement('span');
+    sub.className = 'item-sub';
+    sub.textContent = isGroup ? it.t + ' · 세부 ' + priceCodes.length + '개를 한 번에 조회' : it.t;
+    text.appendChild(sub);
     label.appendChild(text);
     li.appendChild(label);
     ul.appendChild(li);
@@ -162,60 +311,276 @@ function renderTree() {
 
 function renderSelected() {
   const box = $('selected-items');
+  $$('#popular-chips .quick').forEach((btn) => btn.classList.toggle('selected', state.selected.has(btn.dataset.code)));
+  if (!box) return;
   box.innerHTML = '';
-  if (selected.size === 0) {
-    box.innerHTML = '<p class="hint">선택한 항목이 없습니다. 위 목록에서 항목을 골라주세요.</p>';
+  if (state.selected.size === 0) {
+    box.classList.add('hidden');
     return;
   }
-  for (const [code, name] of selected) {
+  box.classList.remove('hidden');
+  for (const [code, entry] of state.selected) {
     const chip = document.createElement('span');
-    chip.className = 'chip';
-    chip.textContent = name + ' ';
+    chip.className = 'chip selected';
+    const text = document.createElement('span');
+    text.textContent = entry.name + (entry.priceCodes.length > 1 ? ' · ' + entry.priceCodes.length + '개' : '');
     const x = document.createElement('button');
     x.type = 'button';
     x.textContent = '×';
-    x.setAttribute('aria-label', name + ' 선택 해제');
+    x.setAttribute('aria-label', entry.name + ' 선택 해제');
     x.addEventListener('click', () => {
-      selected.delete(code);
+      state.selected.delete(code);
       renderSelected();
-      renderTree();
+      renderTree(searchCatalog($('item-query') ? $('item-query').value : ''));
+      renderPopularChips();
+      updateQuerySummary();
     });
+    chip.appendChild(text);
     chip.appendChild(x);
     box.appendChild(chip);
   }
+  updateQuerySummary();
 }
 
-async function searchItems() {
-  const q = $('item-query').value.trim();
-  if (!q) {
-    $('item-tree').innerHTML = '<p class="hint">항목명을 입력하세요.</p>';
-    return;
-  }
-  $('item-tree').innerHTML = '<p class="hint">검색 중…</p>';
+function initSearchUI() {
+  const input = $('item-query');
+  if (!input) return;
+  const run = () => {
+    const q = input.value.trim();
+    if (!q) {
+      renderTree(null);
+      const box = $('item-tree');
+      if (box) box.innerHTML = '<p class="hint">항목명을 입력하거나 위 인기 항목을 눌러 주세요.</p>';
+      return;
+    }
+    renderTree(searchCatalog(q));
+  };
+  let timer = null;
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(run, 120); // 카탈로그가 브라우저에 있어 즉시 검색된다
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); run(); }
+  });
+  const btn = $('item-search-btn');
+  if (btn) btn.addEventListener('click', run);
+}
+
+// ---------------- 가격 조회 ----------------
+function rowId(r) {
+  return [r.yadmNm, r.npayCdNm, r.addr || '', r.yadmGdTelnoTxt || ''].join('|');
+}
+
+function cacheKey({ sidoCd, sgguCd, codes }) {
+  return [sidoCd, sgguCd || '', [...codes].sort().join(',')].join('|');
+}
+
+function readPriceCache(key) {
   try {
-    const res = await fetch('/api/items?q=' + encodeURIComponent(q));
+    const all = JSON.parse(localStorage.getItem(PRICE_CACHE_KEY) || '{}');
+    const hit = all[key];
+    if (hit && Date.now() - hit.at < PRICE_CACHE_TTL) return hit;
+  } catch (e) {}
+  return null;
+}
+
+function writePriceCache(key, payload) {
+  try {
+    const all = JSON.parse(localStorage.getItem(PRICE_CACHE_KEY) || '{}');
+    all[key] = {
+      at: Date.now(),
+      data: {
+        total: payload.total,
+        pubYm: payload.pubYm,
+        rows: (payload.rows || []).slice(0, 600).map((r) => ({
+          yadmNm: r.yadmNm, clCdNm: r.clCdNm, npayCdNm: r.npayCdNm,
+          minPrc: r.minPrc, maxPrc: r.maxPrc, addr: r.addr,
+          yadmGdTelnoTxt: r.yadmGdTelnoTxt, pubYm: r.pubYm,
+        })),
+      },
+    };
+    const keys = Object.keys(all).sort((a, b) => all[b].at - all[a].at);
+    for (const k of keys.slice(PRICE_CACHE_MAX)) delete all[k];
+    localStorage.setItem(PRICE_CACHE_KEY, JSON.stringify(all));
+  } catch (e) { /* 용량 초과 시 저장 생략 */ }
+}
+
+function setStatus(text) {
+  const el = $('query-status');
+  if (el) el.textContent = text;
+}
+
+async function runQuery({ force = false } = {}) {
+  if (state.loading) return;
+  if (SEO_MODE && state.selected.size === 0) {
+    for (const it of BOOT.items) selectItem(it.code);
+  }
+  const region = currentRegion();
+  const codes = selectedPriceCodes();
+  if (state.selected.size === 0) { setStatus('먼저 항목을 선택하세요.'); return; }
+  if (!region.sidoCd) { setStatus('시도를 선택하세요.'); return; }
+  if (codes.length === 0) { setStatus('조회할 항목이 없습니다.'); return; }
+  if (codes.length > 300) { setStatus('항목이 너무 많습니다. 한 번에 300개까지만 조회할 수 있습니다.'); return; }
+
+  const key = cacheKey({ sidoCd: region.sidoCd, sgguCd: region.sgguCd, codes });
+  const btn = $('price-search-btn');
+  if (!force) {
+    const cached = readPriceCache(key);
+    if (cached) {
+      applyResults(cached.data, { ...region, itemNames: [...state.selected.values()].map((v) => v.name) }, { savedAt: cached.at });
+      setStatus('저장된 결과입니다 (' + fmtDate(cached.at) + ' 조회). 최신 가격은 조회 버튼을 한 번 더 누르면 다시 받습니다.');
+      return;
+    }
+  }
+
+  state.loading = true;
+  if (btn) btn.disabled = true;
+  const started = Date.now();
+  setStatus('심평원에서 가격을 가져오는 중… 0초');
+  const ticker = setInterval(() => {
+    setStatus('심평원에서 가격을 가져오는 중… ' + Math.round((Date.now() - started) / 1000) + '초 (처음 조회는 10~60초 걸릴 수 있습니다)');
+  }, 1000);
+
+  try {
+    const params = new URLSearchParams({
+      sidoCd: region.sidoCd,
+      sgguCd: region.sgguCd || '',
+      npayCds: codes.join(','),
+      sortOrd: 'minPrcUp',
+    });
+    const ctrl = new AbortController();
+    const timeout = setTimeout(() => ctrl.abort(), 180000);
+    const res = await fetch(API_BASE + '/api/prices?' + params.toString(), { signal: ctrl.signal });
+    clearTimeout(timeout);
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '검색 실패');
-    treeRows = data.list || [];
-    renderTree();
+    if (!res.ok) throw new Error(data.error || '조회에 실패했습니다.');
+    writePriceCache(key, data);
+    applyResults(data, { ...region, itemNames: [...state.selected.values()].map((v) => v.name) }, {});
+    const total = data.total ?? (data.rows || []).length;
+    setStatus('총 ' + total.toLocaleString('ko-KR') + '건' + (total > 2000 ? ' · 상위 2,000건만 표시' : '') + (data.cached ? ' · 서버 캐시' : ''));
+    updateUrl(region, codes);
   } catch (e) {
-    $('item-tree').innerHTML = '<p class="hint">검색에 실패했습니다. ' + escapeHtml(e.message) + '</p>';
+    const cached = readPriceCache(key);
+    if (cached) {
+      applyResults(cached.data, { ...region, itemNames: [...state.selected.values()].map((v) => v.name) }, { savedAt: cached.at });
+      setStatus('최신 조회에 실패해 저장된 결과(' + fmtDate(cached.at) + ')를 보여 줍니다. ' + e.message);
+    } else {
+      setStatus('조회에 실패했습니다. ' + e.message);
+    }
+  } finally {
+    clearInterval(ticker);
+    state.loading = false;
+    if (btn) btn.disabled = false;
   }
 }
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function applyResults(data, query, { savedAt } = {}) {
+  state.results = {
+    rows: data.rows || [],
+    total: data.total ?? (data.rows || []).length,
+    pubYm: data.pubYm,
+    savedAt: savedAt || null,
+  };
+  state.query = query;
+  state.compare.clear();
+  const mins = state.results.rows.map((r) => Number(r.minPrc)).filter((n) => Number.isFinite(n));
+  state.median = median(mins);
+  $('result-section')?.classList.remove('hidden');
+  $('compare-section')?.classList.add('hidden');
+  renderSummary();
+  renderResults();
+  renderCompareBar();
+  updateSourceDate();
+  saveRecent();
+  if (!savedAt) $('result-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
-// ---------- 가격 조회 ----------
+function updateUrl(region, codes) {
+  if (SEO_MODE) return;
+  try {
+    const params = new URLSearchParams({ sido: region.sidoCd });
+    if (region.sgguCd) params.set('sggu', region.sgguCd);
+    params.set('items', codes.join(','));
+    history.replaceState(null, '', '?' + params.toString());
+  } catch (e) {}
+}
+
+// ---------------- 요약 카드 ----------------
+function renderSummary() {
+  if (!state.results) return;
+  const { rows, total, pubYm, savedAt } = state.results;
+  const mins = rows.map((r) => Number(r.minPrc)).filter((n) => Number.isFinite(n));
+  const maxs = rows.map((r) => Number(r.maxPrc)).filter((n) => Number.isFinite(n));
+  const min = mins.length ? Math.min(...mins) : null;
+  const max = maxs.length ? Math.max(...maxs) : null;
+  const med = median(mins);
+  const avg = mean(mins);
+  const cheapest = rows.find((r) => Number(r.minPrc) === min);
+
+  const summary = $('summary');
+  if (summary) {
+    summary.innerHTML =
+      '총 <strong>' + total.toLocaleString('ko-KR') + '건</strong>' +
+      (total > rows.length ? ' · 상위 <strong>' + rows.length.toLocaleString('ko-KR') + '건 표시</strong>' : '') +
+      ' · 공시 기준년월 <strong>' + fmtPubYm(pubYm) + '</strong>' +
+      (savedAt ? ' · 저장된 결과 <strong>' + fmtDate(savedAt) + '</strong>' : '');
+  }
+
+  const card = $('stat-card');
+  if (!card) return;
+  const diff = min != null && avg ? pctDiff(min, avg) : null;
+  const diffText = diff == null ? '' :
+    '최저가 병원' + (cheapest ? ' <strong>' + escapeHtml(cheapest.yadmNm) + '</strong>' : '') +
+    '은 평균 ' + fmtWon(avg) + '보다 <strong>' + fmtWon(Math.abs(avg - min)) +
+    (diff < 0 ? ' 낮습니다' : diff > 0 ? ' 높습니다' : ' 같습니다') + '</strong>' +
+    (diff === 0 ? '.' : ' (평균 대비 ' + (diff > 0 ? '+' : '') + diff + '%).');
+  const rangePct = (v) => (min == null || max == null || max === min ? 0 : ((v - min) / (max - min)) * 100);
+
+  card.innerHTML =
+    '<div class="stat-grid">' +
+      statTile('최저가', fmtWon(min), mins.length ? mins.length.toLocaleString('ko-KR') + '건 기준' : '') +
+      statTile('중앙값', fmtWon(med), '절반은 이보다 비쌈') +
+      statTile('평균', fmtWon(avg), '최저가 기준 평균') +
+      statTile('최고가', fmtWon(max), maxs.length ? '최고가 기준' : '') +
+    '</div>' +
+    (min != null && max != null && max > min
+      ? '<div class="range-bar" aria-hidden="true"><span class="range-fill"></span>' +
+        '<span class="range-mark med" style="left:' + rangePct(med).toFixed(1) + '%"></span>' +
+        '<span class="range-mark avg" style="left:' + rangePct(avg).toFixed(1) + '%"></span></div>' +
+        '<div class="range-labels"><span>' + fmtWon(min) + '</span><span>중앙값 ' + fmtWon(med) + ' · 평균 ' + fmtWon(avg) + '</span><span>' + fmtWon(max) + '</span></div>'
+      : '') +
+    (diffText ? '<p class="stat-note">' + diffText + '</p>' : '');
+}
+
+function statTile(label, value, note) {
+  return '<div class="stat"><span class="stat-label">' + label + '</span><span class="stat-value">' + value + '</span>' +
+    (note ? '<span class="stat-note">' + escapeHtml(note) + '</span>' : '') + '</div>';
+}
+
+// 조회 섹션에 지금 고른 조건을 한 줄로 보여 준다.
+function updateQuerySummary() {
+  const el = $('query-summary');
+  if (!el) return;
+  const region = currentRegion();
+  const names = [...state.selected.values()].map((v) => v.name);
+  const codes = selectedPriceCodes();
+  const parts = [];
+  if (region.sidoNm) parts.push(region.sidoNm + ' ' + (region.sgguNm || '전체'));
+  if (names.length) parts.push(names.slice(0, 3).join(', ') + (names.length > 3 ? ' 외 ' + (names.length - 3) + '개' : ''));
+  if (codes.length > names.length) parts.push('세부 ' + codes.length + '개 항목');
+  el.textContent = parts.length ? parts.join(' · ') : '항목과 지역을 고른 뒤 조회하세요.';
+}
+
+// ---------------- 병원 목록 ----------------
 function sortRows(rows, sortOrd) {
   const arr = [...rows];
   const byName = (a, b) => String(a.yadmNm || '').localeCompare(String(b.yadmNm || ''), 'ko');
   switch (sortOrd) {
-    case 'minPrcUp': return arr.sort((a, b) => (a.minPrc ?? Infinity) - (b.minPrc ?? Infinity));
-    case 'minPrcDown': return arr.sort((a, b) => (b.minPrc ?? -Infinity) - (a.minPrc ?? -Infinity));
-    case 'maxPrcUp': return arr.sort((a, b) => (a.maxPrc ?? Infinity) - (b.maxPrc ?? Infinity));
-    case 'maxPrcDown': return arr.sort((a, b) => (b.maxPrc ?? -Infinity) - (a.maxPrc ?? -Infinity));
+    case 'minPrcUp': return arr.sort((a, b) => (Number(a.minPrc) || Infinity) - (Number(b.minPrc) || Infinity));
+    case 'minPrcDown': return arr.sort((a, b) => (Number(b.minPrc) || -Infinity) - (Number(a.minPrc) || -Infinity));
+    case 'maxPrcUp': return arr.sort((a, b) => (Number(a.maxPrc) || Infinity) - (Number(b.maxPrc) || Infinity));
+    case 'maxPrcDown': return arr.sort((a, b) => (Number(b.maxPrc) || -Infinity) - (Number(a.maxPrc) || -Infinity));
     case 'yadmNmUp': return arr.sort(byName);
     case 'yadmNmDown': return arr.sort((a, b) => byName(b, a));
     default: return arr;
@@ -223,119 +588,564 @@ function sortRows(rows, sortOrd) {
 }
 
 function renderResults() {
-  const filter = $('hospital-filter').value.trim();
-  let rows = sortRows(resultRows, $('sort-select').value);
+  const list = $('result-list');
+  if (!list || !state.results) return;
+  const filterEl = $('hospital-filter');
+  const sortEl = $('sort-select');
+  const filter = filterEl ? filterEl.value.trim() : '';
+  let rows = sortRows(state.results.rows, sortEl ? sortEl.value : 'minPrcUp');
   if (filter) rows = rows.filter((r) => (r.yadmNm || '').includes(filter));
 
-  const body = $('result-body');
-  body.innerHTML = '';
-  for (const r of rows) {
-    const tr = document.createElement('tr');
-    const nameCell = document.createElement('td');
-    const nameLink = document.createElement('a');
-    nameLink.href = naverMapUrl(r.yadmNm);
-    nameLink.target = '_blank';
-    nameLink.rel = 'noopener';
-    nameLink.textContent = r.yadmNm || '-';
-    nameCell.appendChild(nameLink);
-    tr.appendChild(nameCell);
+  const shown = rows.slice(0, 300);
+  list.innerHTML = shown.map((r) => hospitalCard(r, state.median)).join('');
+  const empty = $('result-empty');
+  if (empty) empty.classList.toggle('hidden', rows.length > 0);
+  const hint = $('list-hint');
+  if (hint) hint.textContent = rows.length > shown.length
+    ? rows.length.toLocaleString('ko-KR') + '건 중 상위 ' + shown.length + '곳만 표시합니다. 병원명을 입력해 좁혀 보세요.'
+    : '병원을 2~3곳 골라 비교표로 나란히 볼 수 있습니다. 전화·길찾기·공유는 병원 카드에서 바로 됩니다.';
 
-    const clCell = document.createElement('td');
-    clCell.textContent = r.clCdNm || '-';
-    tr.appendChild(clCell);
-
-    const itemCell = document.createElement('td');
-    itemCell.textContent = r.npayCdNm || '-';
-    tr.appendChild(itemCell);
-
-    const minCell = document.createElement('td');
-    minCell.className = 'num price-min';
-    minCell.textContent = fmtWon(r.minPrc);
-    tr.appendChild(minCell);
-
-    const maxCell = document.createElement('td');
-    maxCell.className = 'num';
-    maxCell.textContent = fmtWon(r.maxPrc);
-    tr.appendChild(maxCell);
-
-    const addrCell = document.createElement('td');
-    const addrLink = document.createElement('a');
-    addrLink.href = naverMapUrl(r.addr || r.yadmNm);
-    addrLink.target = '_blank';
-    addrLink.rel = 'noopener';
-    addrLink.textContent = r.addr || '-';
-    addrCell.appendChild(addrLink);
-    tr.appendChild(addrCell);
-
-    const telCell = document.createElement('td');
-    if (r.yadmGdTelnoTxt) {
-      const telLink = document.createElement('a');
-      telLink.href = 'tel:' + String(r.yadmGdTelnoTxt).replace(/[^0-9]/g, '');
-      telLink.textContent = r.yadmGdTelnoTxt;
-      telCell.appendChild(telLink);
-    } else {
-      telCell.textContent = '-';
-    }
-    tr.appendChild(telCell);
-
-    body.appendChild(tr);
-  }
-  $('result-empty').classList.toggle('hidden', rows.length > 0);
-
-  const mins = resultRows.map((r) => r.minPrc).filter((v) => v != null);
-  const maxs = resultRows.map((r) => r.maxPrc).filter((v) => v != null);
-  $('summary').innerHTML =
-    '총 <strong>' + resultRows.length.toLocaleString('ko-KR') + '건</strong>' +
-    (mins.length ? ' · 최저 <strong>' + fmtWon(Math.min(...mins)) + '</strong>' : '') +
-    (maxs.length ? ' · 최고 <strong>' + fmtWon(Math.max(...maxs)) + '</strong>' : '') +
-    ' · 공시 기준년월 <strong>' + fmtPubYm(resultPubYm) + '</strong>';
+  $$('.hospital-card', list).forEach((card) => {
+    const row = shown.find((r) => rowId(r) === card.dataset.id);
+    if (!row) return;
+    const favBtn = card.querySelector('.fav-btn');
+    if (favBtn) favBtn.addEventListener('click', () => {
+      const on = toggleFav(row);
+      favBtn.textContent = on ? '★' : '☆';
+      favBtn.classList.toggle('on', on);
+      favBtn.setAttribute('aria-pressed', String(on));
+    });
+    const shareBtn = card.querySelector('[data-share]');
+    if (shareBtn) shareBtn.addEventListener('click', () => openShare([row], shareTitle()));
+    const cmp = card.querySelector('input[type=checkbox]');
+    if (cmp) cmp.addEventListener('change', () => {
+      if (cmp.checked) {
+        if (state.compare.size >= 3) { cmp.checked = false; setStatus('비교는 최대 3곳까지 고를 수 있습니다.'); return; }
+        state.compare.add(card.dataset.id);
+      } else {
+        state.compare.delete(card.dataset.id);
+      }
+      card.classList.toggle('selected', cmp.checked);
+      renderCompareBar();
+    });
+  });
 }
 
-async function searchPrices() {
-  const status = $('query-status');
-  if (selected.size === 0) {
-    status.textContent = '먼저 항목을 선택하세요.';
-    return;
+function hospitalCard(r, med) {
+  const id = rowId(r);
+  const tel = r.yadmGdTelnoTxt || '';
+  const diff = med != null && Number.isFinite(Number(r.minPrc)) ? pctDiff(Number(r.minPrc), med) : null;
+  const diffLabel = diff == null ? '' : (diff === 0 ? '중앙값과 같음' : '중앙값 대비 ' + (diff > 0 ? '+' : '') + diff + '%');
+  return '<article class="hospital-card" data-id="' + escapeHtml(id) + '">' +
+    '<div class="hc-head">' +
+      '<a class="hc-name" href="' + naverMapUrl(r.yadmNm) + '" target="_blank" rel="noopener">' + escapeHtml(r.yadmNm || '-') + '</a>' +
+      '<button type="button" class="fav-btn" aria-label="' + escapeHtml(r.yadmNm || '') + ' 즐겨찾기" aria-pressed="' + isFav(r) + '">' + (isFav(r) ? '★' : '☆') + '</button>' +
+    '</div>' +
+    '<div class="hc-meta"><span class="badge">' + escapeHtml(r.clCdNm || '종별 없음') + '</span><span class="hc-item">' + escapeHtml(r.npayCdNm || '-') + '</span></div>' +
+    '<div class="hc-price"><strong>' + fmtWon(r.minPrc) + '</strong>' +
+      '<span class="muted">~ ' + fmtWon(r.maxPrc) + '</span>' +
+      (diffLabel ? '<span class="price-diff ' + (diff < 0 ? 'low' : diff > 0 ? 'high' : '') + '">' + diffLabel + '</span>' : '') +
+    '</div>' +
+    '<div class="hc-addr">' + escapeHtml(r.addr || '주소 정보 없음') + '</div>' +
+    '<div class="hc-actions">' +
+      (tel
+        ? '<a class="button" href="' + telHref(tel) + '" aria-label="전화 걸기 ' + escapeHtml(tel) + '">전화 ' + escapeHtml(tel) + '</a>'
+        : '<span class="button disabled" title="심평원 공시 자료에 전화번호가 없습니다">전화번호 없음</span>') +
+      '<a class="button" href="' + naverMapUrl(r.addr || r.yadmNm) + '" target="_blank" rel="noopener">길찾기</a>' +
+      '<button type="button" class="button" data-share>공유</button>' +
+      '<label class="compare-check"><input type="checkbox" ' + (state.compare.has(id) ? 'checked' : '') + '> 비교</label>' +
+    '</div>' +
+  '</article>';
+}
+
+// ---------------- 비교표 ----------------
+function renderCompareBar() {
+  const bar = $('compare-bar');
+  const count = state.compare.size;
+  if (bar) bar.classList.toggle('hidden', count === 0);
+  document.body.classList.toggle('has-compare', count > 0);
+  const c = $('compare-count');
+  if (c) c.textContent = count + '곳 선택 (최대 3곳)';
+  const btn = $('compare-show');
+  if (btn) btn.disabled = count < 2;
+  if (count >= 2) renderCompareTable();
+}
+
+function compareRows() {
+  if (!state.results) return [];
+  return state.results.rows.filter((r) => state.compare.has(rowId(r)));
+}
+
+function renderCompareTable() {
+  const table = $('compare-table');
+  if (!table) return;
+  const rows = compareRows();
+  if (rows.length < 2) return;
+  const diffOf = (r) => {
+    const d = pctDiff(Number(r.minPrc), state.median);
+    if (d == null) return '-';
+    return d === 0 ? '중앙값과 같음' : (d > 0 ? '+' : '') + d + '%';
+  };
+  const head = '<thead><tr><th>항목</th>' + rows.map((r) => '<th>' + escapeHtml(r.yadmNm) + '</th>').join('') + '</tr></thead>';
+  const line = (label, fn) => '<tr><th>' + label + '</th>' + rows.map((r) => '<td>' + fn(r) + '</td>').join('') + '</tr>';
+  const body = '<tbody>' +
+    line('최저가', (r) => '<strong class="price-min">' + fmtWon(r.minPrc) + '</strong>') +
+    line('최고가', (r) => fmtWon(r.maxPrc)) +
+    line('중앙값 대비', (r) => diffOf(r)) +
+    line('종별', (r) => escapeHtml(r.clCdNm || '-')) +
+    line('항목', (r) => escapeHtml(r.npayCdNm || '-')) +
+    line('주소', (r) => escapeHtml(r.addr || '-')) +
+    line('전화', (r) => r.yadmGdTelnoTxt ? '<a class="button small" href="' + telHref(r.yadmGdTelnoTxt) + '">' + escapeHtml(r.yadmGdTelnoTxt) + '</a>' : '<span class="muted">없음</span>') +
+    line('길찾기', (r) => '<a class="button small" href="' + naverMapUrl(r.addr || r.yadmNm) + '" target="_blank" rel="noopener">지도</a>') +
+    line('공유', (r) => '<button type="button" class="button small" data-share-one="' + escapeHtml(rowId(r)) + '">공유</button>') +
+    '</tbody>';
+  table.innerHTML = head + body;
+  $$('[data-share-one]', table).forEach((b) => b.addEventListener('click', () => {
+    const row = rows.find((r) => rowId(r) === b.dataset.shareOne);
+    if (row) openShare([row], shareTitle());
+  }));
+}
+
+// ---------------- 즐겨찾기 ----------------
+function isFav(r) {
+  const id = rowId(r);
+  return loadList(FAV_KEY).some((f) => f.id === id);
+}
+
+function toggleFav(r) {
+  const id = rowId(r);
+  let list = loadList(FAV_KEY);
+  const exists = list.some((f) => f.id === id);
+  if (exists) {
+    list = list.filter((f) => f.id !== id);
+  } else {
+    list.unshift({
+      id,
+      yadmNm: r.yadmNm,
+      npayCdNm: r.npayCdNm,
+      minPrc: r.minPrc,
+      maxPrc: r.maxPrc,
+      addr: r.addr,
+      tel: r.yadmGdTelnoTxt || '',
+      region: [state.query.sidoNm, state.query.sgguNm].filter(Boolean).join(' '),
+      at: Date.now(),
+    });
   }
-  const sidoCd = $('sido-select').value;
-  if (!sidoCd) {
-    status.textContent = '시도를 선택하세요.';
-    return;
-  }
-  const sgguCd = $('sggu-select').value;
-  const npayCds = [...selected.keys()].join(',');
-  status.textContent = '조회 중…';
-  $('price-search-btn').disabled = true;
-  try {
-    const params = new URLSearchParams({ sidoCd, sgguCd, npayCds, sortOrd: 'minPrcUp' });
-    const res = await fetch('/api/prices?' + params.toString());
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '조회 실패');
-    resultRows = data.rows || [];
-    resultPubYm = data.pubYm;
-    $('result-section').classList.remove('hidden');
+  saveList(FAV_KEY, list.slice(0, 100));
+  renderFavs();
+  return !exists;
+}
+
+function renderFavs() {
+  const section = $('fav-section');
+  const box = $('fav-list');
+  if (!section || !box) return;
+  const list = loadList(FAV_KEY);
+  section.classList.toggle('hidden', list.length === 0);
+  box.innerHTML = list.map((f) =>
+    '<div class="saved-item" data-fav="' + escapeHtml(f.id) + '">' +
+      '<div class="saved-main"><strong>' + escapeHtml(f.yadmNm) + '</strong>' +
+      '<span class="muted">' + escapeHtml(f.npayCdNm || '') + ' · ' + fmtWon(f.minPrc) + ' ~ ' + fmtWon(f.maxPrc) + '</span>' +
+      (f.region ? '<span class="muted small">' + escapeHtml(f.region) + '</span>' : '') + '</div>' +
+      '<div class="saved-actions">' +
+        (f.tel ? '<a class="button small" href="' + telHref(f.tel) + '">전화</a>' : '') +
+        '<a class="button small" href="' + naverMapUrl(f.addr || f.yadmNm) + '" target="_blank" rel="noopener">지도</a>' +
+        '<button type="button" class="link-btn" data-fav-del>삭제</button>' +
+      '</div>' +
+    '</div>'
+  ).join('');
+  $$('[data-fav-del]', box).forEach((btn) => btn.addEventListener('click', () => {
+    const id = btn.closest('.saved-item').dataset.fav;
+    saveList(FAV_KEY, loadList(FAV_KEY).filter((f) => f.id !== id));
+    renderFavs();
     renderResults();
-    const total = data.total ?? resultRows.length;
-    status.textContent = '총 ' + total.toLocaleString('ko-KR') + '건' + (total > 2000 ? ' · 2,000건 초과 시 상위 2,000건만 표시됩니다' : '');
-    document.getElementById('result-section').scrollIntoView({ behavior: 'smooth' });
+  }));
+}
+
+// ---------------- 최근 조회 ----------------
+function saveRecent() {
+  if (!state.query.itemNames || state.query.itemNames.length === 0) return;
+  const entry = {
+    codes: [...state.selected.keys()],
+    items: state.query.itemNames.join(', '),
+    region: [state.query.sidoNm, state.query.sgguNm || '전체'].filter(Boolean).join(' '),
+    sidoCd: state.query.sidoCd,
+    sgguCd: state.query.sgguCd || '',
+    at: Date.now(),
+  };
+  let list = loadList(RECENT_KEY).filter((x) => !(x.items === entry.items && x.region === entry.region));
+  list.unshift(entry);
+  saveList(RECENT_KEY, list.slice(0, 10));
+  renderRecent();
+}
+
+function renderRecent() {
+  const box = $('recent-list');
+  const section = $('recent-section');
+  if (!box || !section) return;
+  const list = loadList(RECENT_KEY);
+  section.classList.toggle('hidden', list.length === 0);
+  box.innerHTML = list.map((r) =>
+    '<button type="button" class="saved-item saved-button" data-recent="' + escapeHtml(r.codes.join(',')) + '" data-region="' + escapeHtml(r.sidoCd + '|' + (r.sgguCd || '')) + '">' +
+      '<span class="saved-main"><strong>' + escapeHtml(r.items) + '</strong>' +
+      '<span class="muted">' + escapeHtml(r.region) + ' · ' + fmtDate(r.at) + '</span></span>' +
+      '<span class="chev">›</span>' +
+    '</button>'
+  ).join('');
+  $$('[data-recent]', box).forEach((btn) => btn.addEventListener('click', async () => {
+    const codes = btn.dataset.recent.split(',').filter(Boolean);
+    const [sidoCd, sgguCd] = btn.dataset.region.split('|');
+    state.selected.clear();
+    for (const c of codes) selectItem(c);
+    renderSelected();
+    const sidoSel = $('sido-select');
+    const sgguSel = $('sggu-select');
+    if (sidoSel) {
+      sidoSel.value = sidoCd;
+      fillSgguOptions(state.regions, sidoCd, sgguCd);
+    }
+    renderPopularChips();
+    renderTree(searchCatalog($('item-query') ? $('item-query').value : ''));
+    await runQuery();
+  }));
+}
+
+// ---------------- 공유 ----------------
+function shareTitle() {
+  const r = state.query;
+  const items = r.itemNames && r.itemNames.length ? r.itemNames.join(', ') : '';
+  return [r.sidoNm, r.sgguNm, items].filter(Boolean).join(' ') || '비급여 진료비 비교';
+}
+
+function shareText(rows) {
+  const region = [state.query.sidoNm, state.query.sgguNm].filter(Boolean).join(' ');
+  const items = state.query.itemNames.join(', ');
+  const pubYm = state.results ? fmtPubYm(state.results.pubYm) : '';
+  const lines = rows.map((r, i) => (i + 1) + '. ' + r.yadmNm + ' · ' + r.npayCdNm + ' · ' + fmtWon(r.minPrc) + ' ~ ' + fmtWon(r.maxPrc));
+  return region + ' ' + items + ' 비급여 가격\n' + lines.join('\n') +
+    '\n출처: 건강보험심사평가원 비급여 진료비용 공시' + (pubYm && pubYm !== '-' ? ' (' + pubYm + ' 기준)' : '') +
+    '\n실제 청구액은 다를 수 있습니다.';
+}
+
+let shareRows = [];
+
+function openShare(rows, title) {
+  const dialog = $('share-dialog');
+  if (!dialog) return;
+  shareRows = rows;
+  const preview = $('share-preview');
+  if (preview) preview.innerHTML = '<strong>' + escapeHtml(title) + '</strong><pre>' + escapeHtml(shareText(rows)) + '</pre>';
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+}
+
+function initShareDialog() {
+  const dialog = $('share-dialog');
+  if (!dialog) return;
+  const text = () => shareText(shareRows);
+  $('share-native')?.addEventListener('click', async () => {
+    const payload = { title: shareTitle(), text: text() };
+    try {
+      if (navigator.share) await navigator.share(payload);
+      else if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Share) await window.Capacitor.Plugins.Share.share(payload);
+      else await copyText(text());
+    } catch (e) { /* 사용자가 공유 취소 */ }
+  });
+  $('share-copy')?.addEventListener('click', async () => {
+    const ok = await copyText(text());
+    setStatus(ok ? '공유 문구를 복사했습니다.' : '복사하지 못했습니다. 문구를 길게 눌러 복사해 주세요.');
+  });
+  $('share-image')?.addEventListener('click', async () => {
+    try {
+      const blob = await renderShareImage(shareRows);
+      downloadBlob(blob, '비급여-가격비교.png');
+    } catch (e) {
+      setStatus('이미지를 만들지 못했습니다. 문구 복사를 이용해 주세요.');
+    }
+  });
+  $('share-close')?.addEventListener('click', () => dialog.close());
+}
+
+async function copyText(t) {
+  try {
+    await navigator.clipboard.writeText(t);
+    return true;
   } catch (e) {
-    status.textContent = '조회에 실패했습니다. ' + e.message;
-  } finally {
-    $('price-search-btn').disabled = false;
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = t;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e2) { return false; }
   }
 }
 
-// ---------- 이벤트 ----------
-$('item-search-btn').addEventListener('click', searchItems);
-$('item-query').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') searchItems();
-});
-$('sido-select').addEventListener('change', loadSggu);
-$('price-search-btn').addEventListener('click', searchPrices);
-$('sort-select').addEventListener('change', renderResults);
-$('hospital-filter').addEventListener('input', renderResults);
+function renderShareImage(rows) {
+  const W = 900;
+  const H = 1200;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#1d6fb8';
+  ctx.fillRect(0, 0, W, 190);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 44px "Noto Sans KR", sans-serif';
+  ctx.fillText('비급여 진료비 비교', 60, 90);
+  ctx.font = '30px "Noto Sans KR", sans-serif';
+  ctx.fillText(shareTitle().slice(0, 30), 60, 145);
 
-loadSido().catch(() => {
-  $('sido-select').innerHTML = '<option value="">시도 목록을 불러오지 못했습니다</option>';
-});
-renderSelected();
+  ctx.fillStyle = '#111827';
+  let y = 270;
+  const pubYm = state.results ? fmtPubYm(state.results.pubYm) : '';
+  ctx.font = 'bold 28px "Noto Sans KR", sans-serif';
+  ctx.fillText('공시 기준 ' + pubYm, 60, y);
+  y += 60;
+  for (const [i, r] of rows.slice(0, 5).entries()) {
+    ctx.fillStyle = '#111827';
+    ctx.font = 'bold 32px "Noto Sans KR", sans-serif';
+    ctx.fillText((i + 1) + '. ' + String(r.yadmNm || '').slice(0, 22), 60, y);
+    y += 44;
+    ctx.fillStyle = '#4b5563';
+    ctx.font = '28px "Noto Sans KR", sans-serif';
+    ctx.fillText(String(r.npayCdNm || '').slice(0, 26) + ' · ' + fmtWon(r.minPrc) + ' ~ ' + fmtWon(r.maxPrc), 60, y);
+    y += 70;
+  }
+  ctx.strokeStyle = '#e5e7eb';
+  ctx.beginPath();
+  ctx.moveTo(60, H - 190);
+  ctx.lineTo(W - 60, H - 190);
+  ctx.stroke();
+  ctx.fillStyle = '#6b7280';
+  ctx.font = '26px "Noto Sans KR", sans-serif';
+  ctx.fillText('출처 건강보험심사평가원 비급여 진료비용 공시', 60, H - 130);
+  ctx.fillText('실제 청구액은 다를 수 있습니다', 60, H - 90);
+  ctx.fillStyle = '#1d6fb8';
+  ctx.font = 'bold 26px "Noto Sans KR", sans-serif';
+  ctx.fillText('hira-npay.onrender.com', 60, H - 40);
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('이미지 생성 실패'))), 'image/png');
+  });
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+}
+
+// ---------------- 신고 ----------------
+function initReport() {
+  const dialog = $('report-dialog');
+  const openers = ['report-open', 'report-open-footer'];
+  for (const id of openers) $(id)?.addEventListener('click', () => {
+    const target = $('report-target');
+    if (target && !target.value) {
+      const names = state.query.itemNames.join(', ');
+      target.value = [state.query.sidoNm, state.query.sgguNm, names].filter(Boolean).join(' · ');
+    }
+    if (dialog && typeof dialog.showModal === 'function') dialog.showModal();
+  });
+  $('report-cancel')?.addEventListener('click', () => dialog && dialog.close());
+  const form = $('report-form');
+  form?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const message = $('report-message').value.trim();
+    const status = $('report-status');
+    if (!message) {
+      if (status) status.textContent = '신고 내용을 적어 주세요.';
+      return;
+    }
+    const btn = $('report-send');
+    if (btn) btn.disabled = true;
+    if (status) status.textContent = '보내는 중…';
+    const payload = {
+      kind: $('report-kind').value,
+      hospital: '',
+      item: state.query.itemNames.join(', '),
+      region: [state.query.sidoNm, state.query.sgguNm].filter(Boolean).join(' '),
+      message,
+      page: location.href,
+    };
+    const target = $('report-target');
+    if (target && target.value) payload.hospital = target.value.slice(0, 100);
+    try {
+      const res = await fetch(API_BASE + '/api/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || '접수하지 못했습니다');
+      if (status) status.textContent = '접수되었습니다. (접수번호 ' + (data.id || '-') + ')';
+      $('report-message').value = '';
+      setTimeout(() => dialog && dialog.close(), 1200);
+    } catch (err) {
+      const copied = await copyText('[정보 오류 신고] ' + message + ' / ' + payload.hospital + ' / ' + payload.region);
+      if (status) status.textContent = '지금 접수하지 못했습니다. ' + (copied ? '신고 내용을 복사했으니 앱을 다시 열어 붙여넣어 주세요.' : err.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
+// ---------------- 출처 표시 ----------------
+function updateSourceDate() {
+  const el = $('source-date');
+  if (!el) return;
+  const pubYm = state.results && state.results.pubYm;
+  el.textContent = pubYm ? '공시 기준 ' + fmtPubYm(pubYm) : '공시 기준 최신';
+}
+
+// ---------------- 오프라인·설치 ----------------
+function initOffline() {
+  const banner = $('offline-banner');
+  const update = () => {
+    if (banner) banner.classList.toggle('hidden', navigator.onLine);
+  };
+  window.addEventListener('online', update);
+  window.addEventListener('offline', update);
+  update();
+}
+
+function initPwa() {
+  if ('serviceWorker' in navigator && !window.Capacitor) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    });
+  }
+  let deferred = null;
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferred = e;
+    const header = document.querySelector('header');
+    if (!header || $('install-btn')) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'install-btn';
+    btn.className = 'install-btn';
+    btn.textContent = '홈 화면에 추가';
+    btn.addEventListener('click', async () => {
+      if (!deferred) return;
+      deferred.prompt();
+      await deferred.userChoice.catch(() => {});
+      deferred = null;
+      btn.remove();
+    });
+    header.appendChild(btn);
+  });
+}
+
+// ---------------- 초기화 ----------------
+async function init() {
+  initOffline();
+  initReport();
+  initShareDialog();
+  initPwa();
+
+  if (SEO_MODE) {
+    // SEO 정적 페이지: 이미 HTML에 최저가 상위 표가 들어 있어 바로 읽을 수 있다.
+    // 시군구를 골라 조회하면 아래에 카드 목록·통계·비교가 나타난다.
+    for (const it of BOOT.items) selectItem(it.code);
+    await Promise.all([loadRegions(), loadCatalog()]).catch(() => {});
+    await initRegionUI().catch(() => {});
+    state.query = { ...BOOT.region, sgguCd: '', sgguNm: '', itemNames: BOOT.items.map((i) => i.name) };
+    const dateEl = $('source-date');
+    if (dateEl && BOOT.pubYm) dateEl.textContent = '공시 기준 ' + fmtPubYm(BOOT.pubYm);
+    $('price-search-btn')?.addEventListener('click', () => {
+      const region = currentRegion();
+      state.query = { ...region, itemNames: BOOT.items.map((i) => i.name) };
+      runQuery({ force: true });
+    });
+    $('sort-select')?.addEventListener('change', renderResults);
+    $('hospital-filter')?.addEventListener('input', renderResults);
+    $('compare-show')?.addEventListener('click', () => {
+      $('compare-section')?.classList.remove('hidden');
+      renderCompareTable();
+      $('compare-section')?.scrollIntoView({ behavior: 'smooth' });
+    });
+    $('compare-clear')?.addEventListener('click', () => {
+      state.compare.clear();
+      renderResults();
+      renderCompareBar();
+    });
+    $('compare-close')?.addEventListener('click', () => $('compare-section')?.classList.add('hidden'));
+    renderFavs();
+    return;
+  }
+
+  // 홈(전체 검색) 화면
+  initSearchUI();
+  $('price-search-btn')?.addEventListener('click', () => runQuery({ force: true }));
+  $('sort-select')?.addEventListener('change', renderResults);
+  $('hospital-filter')?.addEventListener('input', renderResults);
+  $('fav-clear')?.addEventListener('click', () => {
+    if (!confirm('즐겨찾기를 모두 지울까요?')) return;
+    saveList(FAV_KEY, []);
+    renderFavs();
+    renderResults();
+  });
+  $('compare-show')?.addEventListener('click', () => {
+    $('compare-section')?.classList.remove('hidden');
+    renderCompareTable();
+    $('compare-section')?.scrollIntoView({ behavior: 'smooth' });
+  });
+  $('compare-clear')?.addEventListener('click', () => {
+    state.compare.clear();
+    renderResults();
+    renderCompareBar();
+  });
+  $('compare-close')?.addEventListener('click', () => {
+    $('compare-section')?.classList.add('hidden');
+    state.compare.clear();
+    renderResults();
+    renderCompareBar();
+  });
+
+  const tree = $('item-tree');
+  if (tree) tree.innerHTML = '<p class="hint">항목명을 입력하거나 위 인기 항목을 눌러 주세요.</p>';
+
+  try {
+    await Promise.all([loadRegions(), loadCatalog()]);
+    await initRegionUI();
+    renderPopularChips();
+    renderSelected();
+    const params = new URLSearchParams(location.search);
+    const codes = (params.get('items') || '').split(',').filter(Boolean);
+    const sidoCd = params.get('sido');
+    const sgguCd = params.get('sggu');
+    if (codes.length) {
+      for (const c of codes) selectItem(c);
+      renderSelected();
+      if (sidoCd) {
+        const sidoSel = $('sido-select');
+        if (sidoSel) {
+          sidoSel.value = sidoCd;
+          fillSgguOptions(state.regions, sidoCd, sgguCd || '');
+        }
+      }
+      await runQuery();
+    }
+  } catch (e) {
+    const sel = $('sido-select');
+    if (sel) sel.innerHTML = '<option value="">지역 데이터를 불러오지 못했습니다</option>';
+    setStatus('데이터를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+  }
+
+  renderFavs();
+  renderRecent();
+  updateSourceDate();
+}
+
+document.addEventListener('DOMContentLoaded', init);

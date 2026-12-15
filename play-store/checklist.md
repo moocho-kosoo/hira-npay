@@ -1,12 +1,14 @@
 비급여 진료비 조회 — Google Play 출시 준비 체크리스트
 작성일: 2026-12-15 (Kosoo 지시로 지표와 무관하게 준비 시작)
 
-현재 앱 구조 (로컬 ~/workspace/hira-npay/ 확인)
+현재 앱 구조 (로컬 ~/workspace/hira-npay/ 확인, 2026-12-15 피클 작업 반영)
 - Node 내장 모듈만 쓰는 프록시 서버(server.js) + 정적 프론트(public/index.html, app.js, style.css). 빌드 도구 없음, 의존성 없음.
-- 데이터: 서버가 건강보험심사평가원 비급여 진료비용 정보 API를 대신 호출해 전달. 프론트는 /api/sido, /api/sggu, /api/items, /api/prices 호출.
-- PWA 상태: manifest 없음, service worker 없음, 아이콘 파일 없음. 지금 상태로는 설치형 PWA가 아님.
-- 측정: GA4(gtag.js, 측정 ID G-9MLXLKW38M)만 있음. 광고 코드 없음, 로그인 없음, 위치 권한 없음, 로컬 저장 없음.
-- 배포: Render 무료 플랜(https://hira-npay.onrender.com). 첫 로딩 지연이 앱 심사·사용성 모두에 불리함.
+- 데이터: 시도·시군구·항목 카탈로그는 빌드 시점에 `public/data/*.json`으로 미리 만들어 두고(scripts/build-data.js), 가격만 서버가 심평원 API를 실시간 중계 + 6시간 메모리 캐시. 프론트는 /api/prices, /api/report만 호출한다.
+- PWA 상태: manifest.webmanifest, 서비스 워커(sw.js), 192/512/maskable 아이콘, /privacy.html 경로 모두 있음. 홈 화면에 추가하면 오프라인에서도 껍데기·항목/지역 데이터가 뜬다.
+- 앱 전용 기능(구현됨): 즐겨찾기·최근 조회(localStorage), 최근 가격 결과 캐시, 가격표 텍스트/이미지 공유, 전화·길찾기 원터치, 출처·기준년월·면책 고정 바, 정보 오류 신고.
+- 측정: GA4(gtag.js, 측정 ID G-9MLXLKW38M). 광고 코드는 앱(AdMob 테스트 배너)에만 있음, 로그인·위치 권한 없음.
+- SEO: `/r/{지역}/{항목}` 30개 정적 페이지(최저가 상위 20곳 표), sitemap.xml 32 URL, robots.txt.
+- 배포: Render 무료 플랜(https://hira-npay.onrender.com). 첫 요청의 Render 콜드 스타트는 남아 있으나 화면·데이터가 정적이라 재방문은 즉시 뜬다.
 
 번들 방식 비교
 1. TWA (Trusted Web Activity, Bubblewrap/PWABuilder)
@@ -46,13 +48,14 @@ A. Kosoo가 직접 해야 하는 것 (계정·결제·신원)
 [ ] 테스터 12명 확보: 지인·커뮤니티 등 실제 구글 계정 보유자. 이탈 대비 15명 이상 권장.
 
 B. 내가 할 수 있는 것 (문서·코드·자산)
-[ ] 개인정보처리방침 페이지 작성·게시(초안: privacy-policy-draft.md). 공개 URL 필요 — 웹앱에 /privacy 경로 추가.
+[x] 개인정보처리방침 페이지 작성·게시 — `public/privacy.html` (https://hira-npay.onrender.com/privacy.html). 문의처·조항 문구는 뮤즈 검수 필요.
 [ ] 데이터 보안 섹션 답변 정리(아래 참조).
 [ ] 앱 콘텐츠 등급 설문 답변 정리: 의료 정보 제공 앱, 폭력·성인 요소 없음 → 전체이용가 예상. 단, 건강 관련 앱 선언(Health apps declaration)에서 의료 정보 제공 여부 답변 필요.
 [ ] 스토어 등록 정보: 앱 이름(30자 이내), 짧은 설명(80자), 전체 설명(4,000자) 초안(store-listing-draft.md).
 [ ] 그래픽 자산: 앱 아이콘 512x512 PNG, 피처 그래픽 1024x500, 휴대전화 스크린샷 최소 2장(권장 4~8장, 16:9 또는 9:16, 최소 320px·최대 3840px).
 [ ] Capacitor 프로젝트 구성, 타깃 API 36 빌드, AdMob 플러그인 연결(광고 단위 ID는 Kosoo가 AdMob에서 발급 후 전달).
-[ ] 앱 전용 기능 구현(즐겨찾기 등 위 후보).
+[x] 앱 전용 기능 구현(즐겨찾기·최근 조회·공유·오프라인 안내·출처 면책 고지) — 웹과 앱이 같은 코드를 쓴다(scripts/sync-app.js로 app/www 동기화).
+[x] 데이터 품질 점검 표본: play-store/data-quality-2026-12-15.md
 [ ] 비공개 테스트 트랙 설정 안내와 테스터 초대 문구.
 
 C. 출시 순서

@@ -1,221 +1,387 @@
 // 비급여 진료비 조회 — 심평원 프록시 서버 (의존성 없음, Node 내장 모듈만 사용)
 // 건강보험심사평가원 비급여 진료비용 정보(https://www.hira.or.kr/npay/rb) API를
 // 서버에서 대신 호출해 브라우저에 전달한다. (브라우저 직접 호출은 CORS에 막힌다)
+//
+// 2026-12 개편: 시도·시군구·항목 카탈로그는 빌드 시점에 public/data/*.json 으로
+// 미리 만들어 두고(scripts/build-data.js), 서버는 가격 조회만 실시간으로 중계한다.
+// 가격 응답은 메모리에 캐시하고, 같은 조회가 동시에 들어오면 한 번만 심평원에 간다.
 'use strict';
 
 const http = require('http');
-const https = require('https');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
+const crypto = require('crypto');
+const { fetchPricePage } = require('./lib/hira');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const HIRA_HOST = 'www.hira.or.kr';
-const HIRA_BASE = '/npay/rb';
-const REFERER = 'https://www.hira.or.kr/npay/index.do';
+const DATA_DIR = path.join(PUBLIC_DIR, 'data');
+const VAR_DIR = path.join(__dirname, 'var');
+const SITE_URL = process.env.SITE_URL || 'https://hira-npay.onrender.com';
 
-// eXbuilder massdata 본문에 들어가는 dmParam 필드 (전부 문자열, 빈 값도 포함)
-const DM_FIELDS = [
-  'sidoCd', 'sgguCd', 'emdongCd', 'sidoNm', 'sgguNm', 'emdongNm', 'clCd',
-  'yadmNm', 'npayCdNm', 'npayCds', 'npayLdivCd', 'ykiho', 'totalRowCount',
-  'pageRowCount', 'viewPageCount', 'currentPageIndex', 'sortOrd', 'npayCd',
-  'xPos', 'yPos', 'isDev', 'schType', 'schDtlTxt',
-];
+const PRICE_TTL_MS = 6 * 60 * 60 * 1000; // 가격 캐시 6시간 (공시 자료는 월 단위 갱신)
+const MAX_ROWS = 2000;
+const PAGE_SIZE = 100;
 
-// CSRF 토큰: 32자 영숫자 난수를 base64 인코딩 (심평원 클라이언트와 동일 방식)
-function csrfToken() {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-  let s = '';
-  for (let i = 0; i < 32; i++) s += chars[Math.floor(Math.random() * chars.length)];
-  return Buffer.from(s).toString('base64');
+// ---------------- 정적 데이터 (빌드 결과) ----------------
+const jsonCache = new Map();
+function loadDataJson(name) {
+  if (jsonCache.has(name)) return jsonCache.get(name);
+  let value = null;
+  try {
+    value = JSON.parse(fs.readFileSync(path.join(DATA_DIR, name), 'utf8'));
+  } catch (e) {
+    console.error('데이터 파일 읽기 실패:', name, e.message);
+  }
+  jsonCache.set(name, value);
+  return value;
 }
 
-function buildBody(params) {
-  const token = csrfToken();
-  const parts = DM_FIELDS.map(
-    (f) => encodeURIComponent('@d1#' + f) + '=' + encodeURIComponent(params[f] ?? '')
-  );
-  parts.push(encodeURIComponent('@d#') + '=' + encodeURIComponent('@d1#'));
-  parts.push(encodeURIComponent('@d1#') + '=' + encodeURIComponent('dmParam'));
-  parts.push(encodeURIComponent('@d1#tp') + '=' + encodeURIComponent('dm'));
-  parts.push('_csrf=' + encodeURIComponent(token));
-  return { body: parts.join('&'), token };
+// 항목 코드 → 하위 실제 가격 항목 코드
+function buildItemIndex(items) {
+  const byCode = new Map(items.map((i) => [i.c, i]));
+  const children = new Map();
+  for (const it of items) {
+    if (it.p && byCode.has(it.p)) {
+      if (!children.has(it.p)) children.set(it.p, []);
+      children.get(it.p).push(it.c);
+    }
+  }
+  return { byCode, children };
+}
+function priceCodesFor(code, index) {
+  const kids = index.children.get(code);
+  if (!kids || kids.length === 0) return [code];
+  const out = [];
+  for (const k of kids) out.push(...priceCodesFor(k, index));
+  return out;
 }
 
-// 심평원 엔드포인트 호출 (POST, application/x-www-form-urlencoded)
-// 일시적 네트워크 오류(프록시 터널 타임아웃 등)에 대비해 최대 3회 재시도
-function hira(endpoint, params, attempt = 1) {
-  return new Promise((resolve, reject) => {
-    const { body, token } = buildBody(params);
-    const req = https.request(
-      {
-        hostname: HIRA_HOST,
-        path: HIRA_BASE + endpoint,
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Content-Length': Buffer.byteLength(body),
-          Cookie: 'CSRF_TOKEN=' + encodeURIComponent(token),
-          Referer: REFERER,
-          'User-Agent':
-            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
-        },
-      },
-      (res) => {
-        let data = '';
-        res.on('data', (c) => (data += c));
-        res.on('end', () => {
-          try {
-            resolve(JSON.parse(data));
-          } catch (e) {
-            reject(new Error('심평원 응답 파싱 실패 (HTTP ' + res.statusCode + ')'));
-          }
-        });
-      }
-    );
-    req.on('error', (err) => {
-      if (attempt < 3) {
-        setTimeout(() => hira(endpoint, params, attempt + 1).then(resolve, reject), 1000 * attempt);
-      } else {
-        reject(err);
-      }
+// ---------------- 가격 캐시 ----------------
+// key → { at, data, promise }
+const priceCache = new Map();
+
+function priceCacheKey({ sidoCd, sgguCd, npayCds, sortOrd }) {
+  const codes = String(npayCds || '').split(',').map((s) => s.trim()).filter(Boolean).sort();
+  return [sidoCd, sgguCd || '', codes.join(','), sortOrd || 'minPrcUp'].join('|');
+}
+
+async function collectPrices({ sidoCd, sgguCd, npayCds, sortOrd }) {
+  const rows = [];
+  const fetchPage = (page) =>
+    fetchPricePage({
+      sidoCd,
+      sgguCd,
+      npayCds,
+      schType: 'npay',
+      sortOrd,
+      pageRowCount: String(PAGE_SIZE),
+      currentPageIndex: String(page),
+      totalRowCount: '0',
+      viewPageCount: '5',
     });
-    req.write(body);
-    req.end();
-  });
+
+  // 1페이지로 전체 건수를 확인한 뒤, 나머지는 5페이지씩 병렬로 받는다.
+  const first = await fetchPage(1);
+  const total = parseInt((first.dmParam && first.dmParam.totalRowCount) || '0', 10);
+  rows.push(...(first.dsNpayDamtPubList || []));
+  const pagesNeeded = Math.min(Math.ceil(total / PAGE_SIZE), Math.ceil(MAX_ROWS / PAGE_SIZE));
+  for (let start = 2; start <= pagesNeeded; start += 5) {
+    const batch = [];
+    for (let p = start; p < Math.min(start + 5, pagesNeeded + 1); p++) batch.push(fetchPage(p));
+    const results = await Promise.all(batch);
+    for (const d of results) rows.push(...(d.dsNpayDamtPubList || []));
+    if (rows.length >= MAX_ROWS) break;
+  }
+  if (rows.length > MAX_ROWS) rows.length = MAX_ROWS;
+
+  // 공시 기준년월: 가장 많은 행의 pubYm
+  const ymCount = {};
+  for (const r of rows) if (r.pubYm) ymCount[r.pubYm] = (ymCount[r.pubYm] || 0) + 1;
+  const pubYm = Object.entries(ymCount).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+  return { total, rows, pubYm, fetchedAt: new Date().toISOString() };
 }
 
-function sendJson(res, status, obj) {
-  const payload = JSON.stringify(obj);
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(payload),
-    // 안드로이드 앱(Capacitor, https://localhost)에서 API 호출 허용
-    'Access-Control-Allow-Origin': '*',
-  });
-  res.end(payload);
+async function getPrices(params, { force = false } = {}) {
+  const key = priceCacheKey(params);
+  const hit = priceCache.get(key);
+  const now = Date.now();
+  if (!force && hit && hit.data && now - hit.at < PRICE_TTL_MS) return { ...hit.data, cached: true };
+  if (hit && hit.promise) return hit.promise; // 같은 조회 동시 요청은 하나로 합친다
+  const promise = collectPrices(params)
+    .then((data) => {
+      priceCache.set(key, { at: Date.now(), data });
+      return { ...data, cached: false };
+    })
+    .catch((err) => {
+      // 실패해도 만료된 캐시가 있으면 그걸 보여 준다 (오프라인·장애 대비)
+      if (hit && hit.data) return { ...hit.data, cached: true, stale: true };
+      priceCache.delete(key);
+      throw err;
+    })
+    .finally(() => {
+      const cur = priceCache.get(key);
+      if (cur && cur.promise === promise) delete cur.promise;
+    });
+  priceCache.set(key, { at: hit ? hit.at : now, data: hit && hit.data, promise });
+  return promise;
+}
+// 오래된 캐시 정리 (최대 300개 유지)
+function prunePriceCache() {
+  if (priceCache.size <= 300) return;
+  const entries = [...priceCache.entries()].filter(([, v]) => !v.promise).sort((a, b) => a[1].at - b[1].at);
+  for (const [k] of entries.slice(0, priceCache.size - 300)) priceCache.delete(k);
 }
 
+// ---------------- 응답 도우미 ----------------
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.png': 'image/png',
+  '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
   '.txt': 'text/plain; charset=utf-8',
   '.xml': 'application/xml; charset=utf-8',
+  '.md': 'text/plain; charset=utf-8',
 };
+const COMPRESSIBLE = /^(text\/|application\/(json|manifest\+json|xml|javascript))/;
 
-function serveStatic(req, res) {
-  let urlPath = decodeURIComponent(req.url.split('?')[0]);
-  if (urlPath === '/') urlPath = '/index.html';
-  const filePath = path.join(PUBLIC_DIR, urlPath);
-  if (!filePath.startsWith(PUBLIC_DIR)) {
-    res.writeHead(403);
-    return res.end('Forbidden');
+function gzipBuffer(buf, req) {
+  const accept = req.headers['accept-encoding'] || '';
+  if (!accept.includes('gzip') || buf.length < 1024) return null;
+  return zlib.gzipSync(buf, { level: 6 });
+}
+
+function sendJson(req, res, status, obj, cacheControl) {
+  const payload = Buffer.from(JSON.stringify(obj));
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin': '*', // 안드로이드 앱(Capacitor, https://localhost) 호출 허용
+    'X-Content-Type-Options': 'nosniff',
+  };
+  if (cacheControl) headers['Cache-Control'] = cacheControl;
+  const gz = gzipBuffer(payload, req);
+  if (gz) {
+    headers['Content-Encoding'] = 'gzip';
+    headers['Content-Length'] = gz.length;
+    res.writeHead(status, headers);
+    return res.end(req.method === 'HEAD' ? undefined : gz);
   }
-  fs.readFile(filePath, (err, data) => {
-    if (err) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      return res.end('찾을 수 없습니다.');
+  headers['Content-Length'] = payload.length;
+  res.writeHead(status, headers);
+  res.end(req.method === 'HEAD' ? undefined : payload);
+}
+
+function sendText(req, res, status, text, type) {
+  const payload = Buffer.from(text);
+  const headers = { 'Content-Type': type || 'text/plain; charset=utf-8' };
+  const gz = gzipBuffer(payload, req);
+  if (gz) {
+    headers['Content-Encoding'] = 'gzip';
+    headers['Content-Length'] = gz.length;
+    res.writeHead(status, headers);
+    return res.end(gz);
+  }
+  headers['Content-Length'] = payload.length;
+  res.writeHead(status, headers);
+  res.end(payload);
+}
+
+function cacheControlFor(urlPath, ext) {
+  if (urlPath.startsWith('/data/')) return 'public, max-age=604800'; // 빌드 산출물 (주 1회 갱신)
+  if (urlPath.startsWith('/icons/')) return 'public, max-age=31536000, immutable';
+  if (urlPath.startsWith('/r/')) return 'public, max-age=3600';
+  if (ext === '.html' || ext === '.webmanifest' || ext === '.js') return 'public, max-age=0, must-revalidate';
+  return 'public, max-age=86400';
+}
+
+// ---------------- 정적 파일 ----------------
+function resolvePublic(urlPath) {
+  const rel = decodeURIComponent(urlPath).replace(/^\/+/, '');
+  const filePath = path.resolve(PUBLIC_DIR, rel);
+  if (!filePath.startsWith(PUBLIC_DIR + path.sep) && filePath !== PUBLIC_DIR) return null;
+  return filePath;
+}
+
+function serveFile(req, res, filePath, cacheControl) {
+  fs.stat(filePath, (err, st) => {
+    if (err || !st.isFile()) return notFound(req, res);
+    const ext = path.extname(filePath).toLowerCase();
+    const etag = '"' + crypto.createHash('sha1').update(filePath + ':' + st.size + ':' + st.mtimeMs).digest('hex').slice(0, 16) + '"';
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl });
+      return res.end();
     }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(filePath)] || 'application/octet-stream' });
-    res.end(data);
+    fs.readFile(filePath, (e2, data) => {
+      if (e2) return notFound(req, res);
+      const headers = {
+        'Content-Type': MIME[ext] || 'application/octet-stream',
+        'Cache-Control': cacheControl,
+        'X-Content-Type-Options': 'nosniff',
+        ETag: etag,
+      };
+      if (ext === '.html') headers['X-Frame-Options'] = 'SAMEORIGIN';
+      const gz = COMPRESSIBLE.test(headers['Content-Type']) ? gzipBuffer(data, req) : null;
+      if (gz) {
+        headers['Content-Encoding'] = 'gzip';
+        headers['Content-Length'] = gz.length;
+        res.writeHead(200, headers);
+        return res.end(req.method === 'HEAD' ? undefined : gz);
+      }
+      headers['Content-Length'] = data.length;
+      res.writeHead(200, headers);
+      res.end(req.method === 'HEAD' ? undefined : data);
+    });
   });
 }
 
+function serveStatic(req, res, urlPath) {
+  let p = urlPath;
+  if (p === '/') p = '/index.html';
+  // /r/{지역}/{항목} → /r/{지역}/{항목}.html
+  if (/^\/r\/[a-z-]+\/[a-z0-9-]+$/.test(p)) p += '.html';
+  if (p.endsWith('.html') || path.extname(p) === '') {
+    // index.html 이 있는 디렉터리 경로 지원
+    const dirIndex = resolvePublic(p.replace(/\/$/, '') + '/index.html');
+    if (path.extname(p) === '' && dirIndex && fs.existsSync(dirIndex)) {
+      return serveFile(req, res, dirIndex, 'public, max-age=3600');
+    }
+  }
+  const filePath = resolvePublic(p);
+  if (!filePath) return sendText(req, res, 403, 'Forbidden');
+  serveFile(req, res, filePath, cacheControlFor(urlPath, path.extname(filePath).toLowerCase()));
+}
+
+function notFound(req, res) {
+  sendText(
+    req,
+    res,
+    404,
+    '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>페이지를 찾을 수 없습니다</title>' +
+      '<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/style.css"></head>' +
+      '<body><main><section class="card"><h1>페이지를 찾을 수 없습니다</h1>' +
+      '<p class="hint">주소가 바뀌었거나 없는 페이지입니다.</p>' +
+      '<p><a class="button primary" href="/">비급여 진료비 조회로 돌아가기</a></p></section></main></body></html>',
+    'text/html; charset=utf-8'
+  );
+}
+
+// ---------------- 신고 접수 ----------------
+function handleReport(req, res) {
+  let body = '';
+  req.on('data', (c) => {
+    body += c;
+    if (body.length > 20000) req.destroy();
+  });
+  req.on('end', () => {
+    let payload = {};
+    try {
+      payload = JSON.parse(body || '{}');
+    } catch (e) {
+      return sendJson(req, res, 400, { error: '신고 내용을 읽지 못했습니다.' });
+    }
+    const text = String(payload.message || '').slice(0, 2000);
+    if (!text) return sendJson(req, res, 400, { error: '신고 내용을 적어 주세요.' });
+    const rec = {
+      id: crypto.randomBytes(6).toString('hex'),
+      at: new Date().toISOString(),
+      kind: String(payload.kind || '기타').slice(0, 30),
+      hospital: String(payload.hospital || '').slice(0, 100),
+      item: String(payload.item || '').slice(0, 100),
+      region: String(payload.region || '').slice(0, 100),
+      message: text,
+      page: String(payload.page || '').slice(0, 300),
+    };
+    try {
+      fs.mkdirSync(VAR_DIR, { recursive: true });
+      fs.appendFileSync(path.join(VAR_DIR, 'reports.ndjson'), JSON.stringify(rec) + '\n');
+      console.log('[신고]', rec.id, rec.kind, rec.hospital, rec.message.slice(0, 60));
+      sendJson(req, res, 200, { ok: true, id: rec.id });
+    } catch (e) {
+      console.error('신고 저장 실패:', e.message);
+      sendJson(req, res, 503, { error: '신고를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' });
+    }
+  });
+}
+
+// ---------------- 라우팅 ----------------
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
     const q = url.searchParams;
+    const p = url.pathname;
 
-    // 시도 목록
-    if (url.pathname === '/api/sido' && req.method === 'GET') {
-      const data = await hira('/selectSidoCdList.do', {});
-      return sendJson(res, 200, { list: data.dsSidoCdList || [] });
+    if (p === '/api/health') {
+      const meta = loadDataJson('meta.json');
+      return sendJson(req, res, 200, { ok: true, builtAt: meta && meta.generatedAt, cacheSize: priceCache.size });
     }
 
-    // 시군구 목록
-    if (url.pathname === '/api/sggu' && req.method === 'GET') {
+    // 시도 목록 (정적 데이터, 심평원 호출 없음)
+    if (p === '/api/sido' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const regions = loadDataJson('regions.json');
+      if (!regions) return sendJson(req, res, 503, { error: '지역 데이터가 아직 생성되지 않았습니다.' });
+      return sendJson(req, res, 200, { list: regions.sido.map((s) => ({ commCd: s.c, commCdNm: s.n })) }, 'public, max-age=86400');
+    }
+
+    // 시군구 목록 (정적 데이터)
+    if (p === '/api/sggu' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const regions = loadDataJson('regions.json');
+      if (!regions) return sendJson(req, res, 503, { error: '지역 데이터가 아직 생성되지 않았습니다.' });
       const sidoCd = q.get('sidoCd') || '';
-      const data = await hira('/selectSgguCdList.do', { sidoCd });
-      return sendJson(res, 200, { list: data.dsSgguCdList || [] });
+      const list = (regions.sggu[sidoCd] || []).map((s) => ({ commCd: s.c, commCdNm: s.n }));
+      return sendJson(req, res, 200, { list }, 'public, max-age=86400');
     }
 
-    // 항목 검색 (트리)
-    if (url.pathname === '/api/items' && req.method === 'GET') {
-      const npayCdNm = q.get('q') || '';
-      if (!npayCdNm) return sendJson(res, 400, { error: '검색어를 입력하세요.' });
-      const data = await hira('/selectNpayCdListInclLdivCd.do', { npayCdNm });
-      return sendJson(res, 200, { list: data.dsNpayCdList || [] });
+    // 항목 검색 (정적 카탈로그에서 검색, 심평원 호출 없음)
+    if (p === '/api/items' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const query = (q.get('q') || '').trim();
+      if (!query) return sendJson(req, res, 400, { error: '검색어를 입력하세요.' });
+      const items = loadDataJson('items.json');
+      if (!items) return sendJson(req, res, 503, { error: '항목 데이터가 아직 생성되지 않았습니다.' });
+      const needle = query.toLowerCase().replace(/\s+/g, '');
+      const list = items.items
+        .filter((i) => (i.t || '').toLowerCase().replace(/\s+/g, '').includes(needle))
+        .slice(0, 300)
+        .map((i) => ({ npayCd: i.c, npayKorNm: i.n, npayCdNm: i.n, hiNpayCd: i.p, lvl: i.l, fullNm: i.t }));
+      return sendJson(req, res, 200, { list, count: list.length }, 'public, max-age=86400');
     }
 
-    // 병원별 가격 목록 (여러 항목 동시 조회, 전체 페이지 수집)
-    if (url.pathname === '/api/prices' && req.method === 'GET') {
+    // 병원별 가격 목록
+    if (p === '/api/prices' && (req.method === 'GET' || req.method === 'HEAD')) {
       const sidoCd = q.get('sidoCd') || '';
       const sgguCd = q.get('sgguCd') || '';
       const npayCds = (q.get('npayCds') || '').split(',').map((s) => s.trim()).filter(Boolean);
       const sortOrd = q.get('sortOrd') || 'minPrcUp';
-      if (!sidoCd) return sendJson(res, 400, { error: '시도를 선택하세요.' });
-      if (npayCds.length === 0) return sendJson(res, 400, { error: '조회할 항목을 선택하세요.' });
-      if (npayCds.length > 300) {
-        return sendJson(res, 400, { error: '한 번에 조회할 수 있는 항목은 최대 300개입니다.' });
+      if (!sidoCd) return sendJson(req, res, 400, { error: '시도를 선택하세요.' });
+      if (npayCds.length === 0) return sendJson(req, res, 400, { error: '조회할 항목을 선택하세요.' });
+      if (npayCds.length > 300) return sendJson(req, res, 400, { error: '한 번에 조회할 수 있는 항목은 최대 300개입니다.' });
+      if (!/^[0-9A-Za-z_,]+$/.test(npayCds.join(',')) || !/^[0-9]{2}$/.test(sidoCd) || (sgguCd && !/^[0-9]{6}$/.test(sgguCd))) {
+        return sendJson(req, res, 400, { error: '잘못된 조회 조건입니다.' });
       }
-
-      const rows = [];
-      let total = 0;
-      const PAGE_SIZE = 100;
-      const MAX_ROWS = 2000;
-      const fetchPage = (page) =>
-        hira('/selectNpayDamtPubList.do', {
-          sidoCd,
-          sgguCd,
-          npayCds: npayCds.join(','),
-          schType: 'npay',
-          sortOrd,
-          pageRowCount: String(PAGE_SIZE),
-          currentPageIndex: String(page),
-          totalRowCount: '0',
-          viewPageCount: '5',
-        });
-      // 1페이지를 먼저 가져와 전체 건수를 확인한 뒤, 나머지 페이지는
-      // 5개씩 병렬로 가져온다. 기존 순차 수집은 서울 임플란트(7,183건)
-      // 기준 20번 연속 호출로 약 70초가 걸렸다.
-      const first = await fetchPage(1);
-      const firstList = first.dsNpayDamtPubList || [];
-      total = parseInt((first.dmParam && first.dmParam.totalRowCount) || '0', 10);
-      rows.push(...firstList);
-      const pagesNeeded = Math.min(
-        Math.ceil(total / PAGE_SIZE),
-        Math.ceil(MAX_ROWS / PAGE_SIZE)
-      );
-      for (let start = 2; start <= pagesNeeded; start += 5) {
-        const batch = [];
-        for (let p = start; p < Math.min(start + 5, pagesNeeded + 1); p++) {
-          batch.push(fetchPage(p));
-        }
-        const results = await Promise.all(batch);
-        for (const data of results) rows.push(...(data.dsNpayDamtPubList || []));
-        if (rows.length >= MAX_ROWS) break;
-      }
-      if (rows.length > MAX_ROWS) rows.length = MAX_ROWS;
-      // 공시 기준년월: 가장 많은 행의 pubYm
-      const ymCount = {};
-      for (const r of rows) if (r.pubYm) ymCount[r.pubYm] = (ymCount[r.pubYm] || 0) + 1;
-      const pubYm = Object.entries(ymCount).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
-      return sendJson(res, 200, { total, rows, pubYm });
+      const data = await getPrices({ sidoCd, sgguCd, npayCds: npayCds.join(','), sortOrd });
+      prunePriceCache();
+      return sendJson(req, res, 200, data, 'public, max-age=300');
     }
 
-    if (req.method === 'GET') return serveStatic(req, res);
-    res.writeHead(405);
+    // 잘못된 정보 신고
+    if (p === '/api/report' && req.method === 'POST') return handleReport(req, res);
+
+    if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res, p);
+
+    res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Method Not Allowed');
   } catch (e) {
     console.error(e);
-    sendJson(res, 500, { error: '서버 오류: ' + e.message });
+    if (!res.headersSent) sendJson(req, res, 500, { error: '서버 오류: ' + e.message });
+    else res.end();
   }
 });
 
 server.listen(PORT, () => {
   console.log('비급여 진료비 조회 서버 실행 중: http://localhost:' + PORT);
+  console.log('사이트 주소:', SITE_URL);
 });

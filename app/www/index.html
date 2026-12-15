@@ -2,14 +2,28 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>비급여 진료비 조회 | 임플란트·MRI·도수치료 병원별 가격 비교</title>
 <meta name="description" content="건강보험심사평가원 공시 자료로 임플란트, MRI, 도수치료 등 비급여 진료비를 지역과 병원별로 비교하는 무료 조회 도구">
-<meta property="og:title" content="비급여 진료비 조회 | 임플란트·MRI·도수치료 병원별 가격 비교">
-<meta property="og:description" content="건강보험심사평가원 공시 자료로 임플란트, MRI, 도수치료 등 비급여 진료비를 지역과 병원별로 비교하는 무료 조회 도구">
-<meta property="og:url" content="https://hira-npay.onrender.com/">
-<meta property="og:type" content="website">
+<meta name="theme-color" content="#1d6fb8">
+<meta name="naver-site-verification" content="9957dca04340cd4292d15be5978669b44f35bc2c">
+<link rel="icon" href="icons/icon-192.png" sizes="192x192">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="style.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebApplication",
+  "name": "비급여 진료비 조회",
+  "url": "https://hira-npay.onrender.com/",
+  "applicationCategory": "HealthApplication",
+  "operatingSystem": "Web, Android",
+  "inLanguage": "ko",
+  "description": "건강보험심사평가원에 공시된 비급여 진료비를 지역과 병원별로 비교하는 도구",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "KRW" },
+  "isAccessibleForFree": true
+}
+</script>
 <!-- Google tag (gtag.js) - 방문자 측정용 -->
 <script async src="https://www.googletagmanager.com/gtag/js?id=G-9MLXLKW38M"></script>
 <script>
@@ -19,32 +33,23 @@
   gtag('config', 'G-9MLXLKW38M');
 </script>
 </head>
-<body>
+<body data-page="home">
 <header>
   <h1>비급여 진료비 조회</h1>
   <p class="subtitle">건강보험심사평가원 비급여 진료비용 공시 가격을 병원별로 비교합니다.</p>
 </header>
 
 <main>
-  <section class="card hidden" id="offline-section"><h2>인터넷 연결이 필요합니다</h2><p class="hint">가격 조회는 서버에서 가져옵니다. 연결을 확인한 뒤 다시 시도하세요. 즐겨찾기는 오프라인에서도 볼 수 있습니다.</p></section>
-
-  <section class="card hidden" id="fav-section">
-    <h2>즐겨찾기</h2>
-    <div id="fav-list"></div>
-  </section>
-
-  <section class="card hidden" id="recent-section">
-    <h2>최근 조회</h2>
-    <div id="recent-list"></div>
-  </section>
+  <div id="offline-banner" class="banner hidden">인터넷 연결이 끊겼습니다. 저장된 자료만 보여 줍니다.</div>
 
   <section class="card" id="search-section">
     <h2>1. 항목 찾기</h2>
     <div class="row">
-      <input type="text" id="item-query" placeholder="항목명을 입력하세요. 예) 임플란트, 도수치료, MRI" autocomplete="off">
+      <input type="search" id="item-query" placeholder="항목명을 입력하세요. 예) 임플란트, 도수치료, MRI" autocomplete="off" enterkeyhint="search">
       <button id="item-search-btn" type="button">검색</button>
     </div>
-    <p class="hint">큰 항목을 고르면 그 아래 세부 항목 전체를 한 번에 조회합니다. (예: 치과임플란트(1치당) → Metal·Gold·PFM·PFG·올세라믹·Zirconia·기타 7개)</p>
+    <div id="popular-chips" class="chips quick-chips" aria-label="인기 항목"></div>
+    <p class="hint">큰 항목을 고르면 세부 항목 전체를 한 번에 조회합니다. (예: 치과임플란트 → Metal·Gold·PFM·PFG·올세라믹·Zirconia·기타 7개)</p>
     <div id="item-tree" class="tree"></div>
     <div id="selected-items" class="chips"></div>
   </section>
@@ -59,20 +64,32 @@
         <select id="sggu-select"><option value="">전체</option></select>
       </label>
     </div>
+    <p class="hint">시군구를 고르면 동네 병원만 좁혀서 비교합니다.</p>
   </section>
 
   <section class="card" id="query-section">
     <h2>3. 가격 조회</h2>
+    <p class="hint" id="query-summary">항목과 지역을 고른 뒤 조회하세요.</p>
     <div class="row">
       <button id="price-search-btn" type="button" class="primary">병원별 가격 조회</button>
-      <span id="query-status" class="status"></span>
+      <span id="query-status" class="status" role="status"></span>
     </div>
+  </section>
+
+  <section class="card hidden" id="fav-section">
+    <h2>즐겨찾기 <button type="button" class="link-btn" id="fav-clear">전체 삭제</button></h2>
+    <div id="fav-list" class="saved-list"></div>
+  </section>
+
+  <section class="card hidden" id="recent-section">
+    <h2>최근 조회</h2>
+    <div id="recent-list" class="saved-list"></div>
   </section>
 
   <section class="card hidden" id="result-section">
     <h2>조회 결과</h2>
     <div id="summary" class="summary"></div>
-    <div class="row"><button id="share-btn" type="button">결과 공유</button></div>
+    <div id="stat-card" class="stat-card"></div>
     <div class="row controls">
       <label>정렬
         <select id="sort-select">
@@ -85,25 +102,17 @@
         </select>
       </label>
       <label>병원명 좁히기
-        <input type="text" id="hospital-filter" placeholder="병원명을 입력하세요">
+        <input type="search" id="hospital-filter" placeholder="병원명을 입력하세요">
       </label>
     </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>병원명</th>
-            <th>종별</th>
-            <th>항목</th>
-            <th class="num">최저가</th>
-            <th class="num">최고가</th>
-            <th>주소</th>
-            <th>전화</th>
-          </tr>
-        </thead>
-        <tbody id="result-body"></tbody>
-      </table>
-    </div>
+    <p class="hint" id="list-hint">병원을 2~3곳 골라 비교표로 나란히 볼 수 있습니다. 전화·길찾기·공유는 병원 카드에서 바로 됩니다.</p>
+    <section class="hidden" id="compare-section">
+      <h3 class="subhead">병원 비교 <button type="button" class="link-btn" id="compare-close">닫기</button></h3>
+      <div class="table-wrap">
+        <table class="compare-table" id="compare-table"></table>
+      </div>
+    </section>
+    <div id="result-list" class="hospital-list"></div>
     <p id="result-empty" class="hint hidden">조건에 맞는 병원이 없습니다.</p>
   </section>
 
@@ -118,8 +127,59 @@
 </main>
 
 <footer>
-  만든 사람 kosoo · <a href="privacy.html">개인정보처리방침</a>
+  <a href="/">비급여 진료비 조회</a> · <a href="privacy.html">개인정보처리방침</a> · <button type="button" class="link-btn" id="report-open-footer">정보 오류 신고</button>
 </footer>
+
+<div id="compare-bar" class="compare-bar hidden">
+  <span id="compare-count">0곳 선택</span>
+  <button type="button" id="compare-show" class="primary">비교표 보기</button>
+  <button type="button" id="compare-clear" class="link-btn">초기화</button>
+</div>
+
+<div id="source-bar" class="source-bar">
+  <span>출처 <a href="https://www.hira.or.kr/npay" target="_blank" rel="noopener">건강보험심사평가원</a> · <span id="source-date">공시 기준 확인 중</span> · 실제 청구액과 다를 수 있음</span>
+  <button type="button" id="report-open" class="link-btn">정보 오류 신고</button>
+</div>
+
+<dialog id="report-dialog">
+  <form method="dialog" id="report-form">
+    <h2>정보 오류 신고</h2>
+    <p class="hint">전화번호·주소·가격이 공시 자료와 다르면 알려 주세요. 확인해서 반영하겠습니다.</p>
+    <label>어떤 정보인가요?
+      <select id="report-kind">
+        <option>전화번호</option>
+        <option>주소</option>
+        <option>가격</option>
+        <option>병원 이름</option>
+        <option>기타</option>
+      </select>
+    </label>
+    <label>병원·항목 (선택)
+      <input type="text" id="report-target" placeholder="예: OO치과의원 · 치과임플란트">
+    </label>
+    <label>내용
+      <textarea id="report-message" rows="4" placeholder="예: 전화번호가 02-000-0000 으로 나오는데 실제는 02-111-1111 입니다."></textarea>
+    </label>
+    <p id="report-status" class="status" role="status"></p>
+    <div class="row dialog-actions">
+      <button type="submit" class="primary" id="report-send">신고 보내기</button>
+      <button type="button" class="link-btn" id="report-cancel">닫기</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="share-dialog">
+  <form method="dialog">
+    <h2>가격표 공유</h2>
+    <div id="share-preview" class="share-preview"></div>
+    <div class="row dialog-actions">
+      <button type="button" class="primary" id="share-native">공유하기</button>
+      <button type="button" id="share-image">이미지 저장</button>
+      <button type="button" id="share-copy">문구 복사</button>
+      <button type="button" class="link-btn" id="share-close">닫기</button>
+    </div>
+  </form>
+</dialog>
 
 <script src="app.js"></script>
 </body>

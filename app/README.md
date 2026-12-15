@@ -20,3 +20,8 @@ JAVA_HOME과 ANDROID_HOME을 지정한 뒤:
 
 ## 개인정보처리방침
 https://hira-npay.onrender.com/privacy.html
+
+## 빌드 상태 (2026-12-15)
+- 로컬 빌드 환경 설치 완료: ~/workspace/android-toolchain/ (Temurin JDK 21, Android SDK 36, Gradle 9.8.2, 로컬 Maven 저장소)
+- 이 실행 환경은 Java 프로세스의 TCP 연결이 차단돼 있어 Gradle 의존성 다운로드와 Worker Daemon 통신이 막힌다. 의존성은 curl로 로컬 Maven 저장소에 채워 오프라인으로 우회했고, 설정·리소스 처리 단계까지 통과했다. 마지막 막힌 지점은 :capacitor-android:compileDebugJavaWithJavac의 Gradle Worker Daemon 연결이다.
+- 해결 방법 중 하나: Muse 설정에서 Direct network protocols의 other_tcp를 Ask로 허용하거나, GitHub Actions 워크플로(.github/workflows/build-android.yml, 로컬에만 있음)를 workflow 권한 있는 계정으로 올리거나, 일반 PC에서 ./gradlew assembleDebug bundleRelease 실행.

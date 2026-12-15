@@ -669,6 +669,26 @@ function hospitalCard(r, med) {
   '</article>';
 }
 
+function showCompare() {
+  $('compare-section')?.classList.remove('hidden');
+  renderCompareTable();
+  // 비교표가 열려 있는 동안에는 하단 선택 바를 잠시 숨긴다 (표를 가리지 않게)
+  $('compare-bar')?.classList.add('hidden');
+  document.body.classList.remove('has-compare');
+  $('compare-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function closeCompare() {
+  $('compare-section')?.classList.add('hidden');
+  renderCompareBar();
+}
+
+function clearCompare() {
+  state.compare.clear();
+  renderResults();
+  renderCompareBar();
+}
+
 // ---------------- 비교표 ----------------
 function renderCompareBar() {
   const bar = $('compare-bar');
@@ -1081,17 +1101,9 @@ async function init() {
     });
     $('sort-select')?.addEventListener('change', renderResults);
     $('hospital-filter')?.addEventListener('input', renderResults);
-    $('compare-show')?.addEventListener('click', () => {
-      $('compare-section')?.classList.remove('hidden');
-      renderCompareTable();
-      $('compare-section')?.scrollIntoView({ behavior: 'smooth' });
-    });
-    $('compare-clear')?.addEventListener('click', () => {
-      state.compare.clear();
-      renderResults();
-      renderCompareBar();
-    });
-    $('compare-close')?.addEventListener('click', () => $('compare-section')?.classList.add('hidden'));
+    $('compare-show')?.addEventListener('click', showCompare);
+    $('compare-clear')?.addEventListener('click', clearCompare);
+    $('compare-close')?.addEventListener('click', closeCompare);
     renderFavs();
     return;
   }
@@ -1107,21 +1119,12 @@ async function init() {
     renderFavs();
     renderResults();
   });
-  $('compare-show')?.addEventListener('click', () => {
-    $('compare-section')?.classList.remove('hidden');
-    renderCompareTable();
-    $('compare-section')?.scrollIntoView({ behavior: 'smooth' });
-  });
-  $('compare-clear')?.addEventListener('click', () => {
-    state.compare.clear();
-    renderResults();
-    renderCompareBar();
-  });
+  $('compare-show')?.addEventListener('click', showCompare);
+  $('compare-clear')?.addEventListener('click', clearCompare);
   $('compare-close')?.addEventListener('click', () => {
-    $('compare-section')?.classList.add('hidden');
     state.compare.clear();
     renderResults();
-    renderCompareBar();
+    closeCompare();
   });
 
   const tree = $('item-tree');

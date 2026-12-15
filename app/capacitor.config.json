@@ -1,0 +1,13 @@
+{
+  "appId": "com.kosoo.hiranpay",
+  "appName": "비급여 진료비 조회",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "AdMob": {
+      "appId": "ca-app-pub-3940256099942544~3347511713"
+    }
+  }
+}

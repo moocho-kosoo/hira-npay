@@ -90,6 +90,8 @@ function sendJson(res, status, obj) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(payload),
+    // 안드로이드 앱(Capacitor, https://localhost)에서 API 호출 허용
+    'Access-Control-Allow-Origin': '*',
   });
   res.end(payload);
 }

@@ -2,7 +2,7 @@
 // 두 번째 방문부터는 서버가 잠들어 있어도 바로 뜨게 한다.
 'use strict';
 
-const VERSION = 'v3-2026-12-15';
+const VERSION = 'v4-2026-12-15';
 const SHELL_CACHE = 'hira-shell-' + VERSION;
 const DATA_CACHE = 'hira-data-' + VERSION;
 const API_CACHE = 'hira-api-' + VERSION;
@@ -92,14 +92,17 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 그 밖의 정적 파일: 캐시 우선
+  // 그 밖의 정적 파일: 캐시를 먼저 주고, 뒤에서 새 판을 받아 둔다 (stale-while-revalidate)
   event.respondWith(
-    caches.match(req).then((hit) => hit || fetch(req).then((res) => {
-      if (res.ok && res.type === 'basic') {
-        const copy = res.clone();
-        caches.open(SHELL_CACHE).then((c) => c.put(req, copy));
-      }
-      return res;
-    }).catch(() => hit))
+    caches.match(req).then((hit) => {
+      const network = fetch(req).then((res) => {
+        if (res.ok && res.type === 'basic') {
+          const copy = res.clone();
+          caches.open(SHELL_CACHE).then((c) => c.put(req, copy));
+        }
+        return res;
+      }).catch(() => hit);
+      return hit || network;
+    })
   );
 });

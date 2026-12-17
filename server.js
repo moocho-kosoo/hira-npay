@@ -23,6 +23,12 @@ const SITE_URL = process.env.SITE_URL || 'https://hira-npay.onrender.com';
 const PRICE_TTL_MS = 6 * 60 * 60 * 1000; // 가격 캐시 6시간 (공시 자료는 월 단위 갱신)
 const MAX_ROWS = 2000;
 const PAGE_SIZE = 100;
+// 한 번에 심평원에 동시 요청하는 페이지 수.
+// 5였을 때는 20페이지짜리 대량 조회에서 동시 TLS 연결이 몰려
+// "Client network socket disconnected before secure TLS connection was established"
+// 로 간헐 실패했다. 3으로 낮춰 연결 부하를 줄인다 (lib/hira.js 의 agent maxSockets 와 동일).
+const PAGE_BATCH = 3;
+const STARTED_AT = new Date().toISOString();
 
 // ---------------- 정적 데이터 (빌드 결과) ----------------
 const jsonCache = new Map();
@@ -82,14 +88,14 @@ async function collectPrices({ sidoCd, sgguCd, npayCds, sortOrd }) {
       viewPageCount: '5',
     });
 
-  // 1페이지로 전체 건수를 확인한 뒤, 나머지는 5페이지씩 병렬로 받는다.
+  // 1페이지로 전체 건수를 확인한 뒤, 나머지는 PAGE_BATCH 페이지씩 병렬로 받는다.
   const first = await fetchPage(1);
   const total = parseInt((first.dmParam && first.dmParam.totalRowCount) || '0', 10);
   rows.push(...(first.dsNpayDamtPubList || []));
   const pagesNeeded = Math.min(Math.ceil(total / PAGE_SIZE), Math.ceil(MAX_ROWS / PAGE_SIZE));
-  for (let start = 2; start <= pagesNeeded; start += 5) {
+  for (let start = 2; start <= pagesNeeded; start += PAGE_BATCH) {
     const batch = [];
-    for (let p = start; p < Math.min(start + 5, pagesNeeded + 1); p++) batch.push(fetchPage(p));
+    for (let p = start; p < Math.min(start + PAGE_BATCH, pagesNeeded + 1); p++) batch.push(fetchPage(p));
     const results = await Promise.all(batch);
     for (const d of results) rows.push(...(d.dsNpayDamtPubList || []));
     if (rows.length >= MAX_ROWS) break;
@@ -197,6 +203,26 @@ function cacheControlFor(urlPath, ext) {
   if (urlPath.startsWith('/r/')) return 'public, max-age=3600';
   if (ext === '.html' || ext === '.webmanifest' || ext === '.js') return 'public, max-age=0, must-revalidate';
   return 'public, max-age=86400';
+}
+
+// ---------------- 오류 응답 ----------------
+// 심평원 연결이 끊기거나 늦어질 때 Node 원시 영문 메시지를 화면에 그대로 노출하지 않고
+// 사용자가 읽을 수 있는 안내를 보낸다. 실제 원인은 console.error 로그에 남긴다.
+const UPSTREAM_ERROR_RE =
+  /socket disconnected|TLS|handshake|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ERR_STREAM_PREMATURE_CLOSE|socket hang up|premature close|심평원 응답 시간 초과|심평원 응답 파싱 실패|심평원 서버 응답 오류/i;
+
+function userFacingError(err) {
+  const msg = String((err && err.message) || '');
+  if (UPSTREAM_ERROR_RE.test(msg)) {
+    return {
+      status: 503,
+      error: '심평원 서버 연결이 일시적으로 불안정합니다. 잠시 후 다시 조회해 주세요.',
+    };
+  }
+  if (/심평원 요청 거부/.test(msg)) {
+    return { status: 502, error: '심평원이 요청을 거부했습니다. 조회 조건을 바꿔 다시 시도해 주세요.' };
+  }
+  return { status: 500, error: '조회 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.' };
 }
 
 // ---------------- 정적 파일 ----------------
@@ -317,7 +343,12 @@ const server = http.createServer(async (req, res) => {
 
     if (p === '/api/health') {
       const meta = loadDataJson('meta.json');
-      return sendJson(req, res, 200, { ok: true, builtAt: meta && meta.generatedAt, cacheSize: priceCache.size });
+      return sendJson(req, res, 200, {
+        ok: true,
+        builtAt: meta && meta.generatedAt,
+        startedAt: STARTED_AT, // 배포(재시작) 반영 확인용
+        cacheSize: priceCache.size,
+      });
     }
 
     // 시도 목록 (정적 데이터, 심평원 호출 없음)
@@ -375,9 +406,14 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Method Not Allowed');
   } catch (e) {
-    console.error(e);
-    if (!res.headersSent) sendJson(req, res, 502, { error: '조회에 실패했습니다. 심평원 연결이 잠시 끊겼을 수 있습니다. 잠시 뒤 조회 버튼을 다시 눌러 주세요.' });
-    else res.end();
+    // 원인은 서버 로그에만 남기고, 화면에는 사용자가 읽을 수 있는 안내를 보낸다.
+    console.error('[요청 오류]', req.method, req.url, (e && (e.stack || e.message)) || e);
+    if (!res.headersSent) {
+      const { status, error } = userFacingError(e);
+      sendJson(req, res, status, { error, retryable: status === 503 });
+    } else {
+      res.end();
+    }
   }
 });
 

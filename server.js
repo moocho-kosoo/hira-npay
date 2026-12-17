@@ -376,7 +376,7 @@ const server = http.createServer(async (req, res) => {
     res.end('Method Not Allowed');
   } catch (e) {
     console.error(e);
-    if (!res.headersSent) sendJson(req, res, 500, { error: '서버 오류: ' + e.message });
+    if (!res.headersSent) sendJson(req, res, 502, { error: '조회에 실패했습니다. 심평원 연결이 잠시 끊겼을 수 있습니다. 잠시 뒤 조회 버튼을 다시 눌러 주세요.' });
     else res.end();
   }
 });

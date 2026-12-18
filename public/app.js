@@ -433,6 +433,8 @@ function writePriceCache(key, payload) {
       data: {
         total: payload.total,
         pubYm: payload.pubYm,
+        cachedStatic: !!payload.cachedStatic,
+        staticUpdatedAt: payload.staticUpdatedAt || null,
         rows: (payload.rows || []).slice(0, 600).map((r) => ({
           yadmNm: r.yadmNm, clCdNm: r.clCdNm, npayCdNm: r.npayCdNm,
           minPrc: r.minPrc, maxPrc: r.maxPrc, addr: r.addr,
@@ -503,7 +505,7 @@ async function runQuery({ force = false } = {}) {
       item_name: currentItemName(),
       result_count: Number(total) || 0,
     });
-    setStatus('총 ' + total.toLocaleString('ko-KR') + '건' + (total > 2000 ? ' · 상위 2,000건만 표시' : '') + (data.cached ? ' · 서버 캐시' : ''));
+    setStatus('총 ' + total.toLocaleString('ko-KR') + '건' + (total > (data.rows || []).length ? ' · 상위 ' + (data.rows || []).length.toLocaleString('ko-KR') + '건 표시' : '') + (data.cachedStatic ? ' · 사전 생성 데이터' + (data.staticUpdatedAt ? ' (데이터 기준일: ' + data.staticUpdatedAt + ')' : '') : data.cached ? ' · 서버 캐시' : ''));
     updateUrl(region, codes);
   } catch (e) {
     const cached = readPriceCache(key);
@@ -525,6 +527,8 @@ function applyResults(data, query, { savedAt } = {}) {
     rows: data.rows || [],
     total: data.total ?? (data.rows || []).length,
     pubYm: data.pubYm,
+    cachedStatic: !!data.cachedStatic,
+    staticUpdatedAt: data.staticUpdatedAt || null,
     savedAt: savedAt || null,
   };
   state.query = query;
@@ -554,7 +558,7 @@ function updateUrl(region, codes) {
 // ---------------- 요약 카드 ----------------
 function renderSummary() {
   if (!state.results) return;
-  const { rows, total, pubYm, savedAt } = state.results;
+  const { rows, total, pubYm, savedAt, staticUpdatedAt } = state.results;
   const mins = rows.map((r) => Number(r.minPrc)).filter((n) => Number.isFinite(n));
   const maxs = rows.map((r) => Number(r.maxPrc)).filter((n) => Number.isFinite(n));
   const min = mins.length ? Math.min(...mins) : null;
@@ -569,6 +573,7 @@ function renderSummary() {
       '총 <strong>' + total.toLocaleString('ko-KR') + '건</strong>' +
       (total > rows.length ? ' · 상위 <strong>' + rows.length.toLocaleString('ko-KR') + '건 표시</strong>' : '') +
       ' · 공시 기준년월 <strong>' + fmtPubYm(pubYm) + '</strong>' +
+      (staticUpdatedAt ? ' · 데이터 기준일: <strong>' + escapeHtml(staticUpdatedAt) + '</strong>' : '') +
       (savedAt ? ' · 저장된 결과 <strong>' + fmtDate(savedAt) + '</strong>' : '');
   }
 
@@ -1080,7 +1085,9 @@ function updateSourceDate() {
   const el = $('source-date');
   if (!el) return;
   const pubYm = (state.results && state.results.pubYm) || (metaInfo && metaInfo.pubYm);
-  el.textContent = pubYm ? '공시 기준 ' + fmtPubYm(pubYm) : '공시 기준 최신';
+  const staticUpdatedAt = state.results && state.results.cachedStatic ? state.results.staticUpdatedAt : null;
+  el.textContent = (pubYm ? '공시 기준 ' + fmtPubYm(pubYm) : '공시 기준 최신') +
+    (staticUpdatedAt ? ' · 데이터 기준일: ' + staticUpdatedAt : '');
 }
 
 // ---------------- 오프라인·설치 ----------------

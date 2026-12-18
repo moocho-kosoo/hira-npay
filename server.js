@@ -5,6 +5,12 @@
 // 2026-12 개편: 시도·시군구·항목 카탈로그는 빌드 시점에 public/data/*.json 으로
 // 미리 만들어 두고(scripts/build-data.js), 서버는 가격 조회만 실시간으로 중계한다.
 // 가격 응답은 메모리에 캐시하고, 같은 조회가 동시에 들어오면 한 번만 심평원에 간다.
+//
+// 2026-12-18 속도 개선 3단계:
+//  1) PAGE_SIZE 100 → 2000, 2,000건 초과 시에만 추가 페이지 (lib/collect.js)
+//  2) 하위코드가 많은 항목은 3~4그룹 분할 병렬 호출 (lib/collect.js)
+//  3) 인기 지역·항목은 public/data/static/ 사전 생성 경량 JSON 을 즉시 서빙(0.3초 목표),
+//     없는 조합만 1·2단계 실시간 조회로 폴백한다.
 'use strict';
 
 const http = require('http');
@@ -12,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
-const { fetchPricePage } = require('./lib/hira');
+const { collectPrices, arrayToLightRow, LIGHT_COLUMNS } = require('./lib/collect');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -21,13 +27,6 @@ const VAR_DIR = path.join(__dirname, 'var');
 const SITE_URL = process.env.SITE_URL || 'https://hira-npay.onrender.com';
 
 const PRICE_TTL_MS = 6 * 60 * 60 * 1000; // 가격 캐시 6시간 (공시 자료는 월 단위 갱신)
-const MAX_ROWS = 2000;
-const PAGE_SIZE = 100;
-// 한 번에 심평원에 동시 요청하는 페이지 수.
-// 5였을 때는 20페이지짜리 대량 조회에서 동시 TLS 연결이 몰려
-// "Client network socket disconnected before secure TLS connection was established"
-// 로 간헐 실패했다. 3으로 낮춰 연결 부하를 줄인다 (lib/hira.js 의 agent maxSockets 와 동일).
-const PAGE_BATCH = 3;
 const STARTED_AT = new Date().toISOString();
 
 // ---------------- 정적 데이터 (빌드 결과) ----------------
@@ -44,26 +43,6 @@ function loadDataJson(name) {
   return value;
 }
 
-// 항목 코드 → 하위 실제 가격 항목 코드
-function buildItemIndex(items) {
-  const byCode = new Map(items.map((i) => [i.c, i]));
-  const children = new Map();
-  for (const it of items) {
-    if (it.p && byCode.has(it.p)) {
-      if (!children.has(it.p)) children.set(it.p, []);
-      children.get(it.p).push(it.c);
-    }
-  }
-  return { byCode, children };
-}
-function priceCodesFor(code, index) {
-  const kids = index.children.get(code);
-  if (!kids || kids.length === 0) return [code];
-  const out = [];
-  for (const k of kids) out.push(...priceCodesFor(k, index));
-  return out;
-}
-
 // ---------------- 가격 캐시 ----------------
 // key → { at, data, promise }
 const priceCache = new Map();
@@ -71,42 +50,6 @@ const priceCache = new Map();
 function priceCacheKey({ sidoCd, sgguCd, npayCds, sortOrd }) {
   const codes = String(npayCds || '').split(',').map((s) => s.trim()).filter(Boolean).sort();
   return [sidoCd, sgguCd || '', codes.join(','), sortOrd || 'minPrcUp'].join('|');
-}
-
-async function collectPrices({ sidoCd, sgguCd, npayCds, sortOrd }) {
-  const rows = [];
-  const fetchPage = (page) =>
-    fetchPricePage({
-      sidoCd,
-      sgguCd,
-      npayCds,
-      schType: 'npay',
-      sortOrd,
-      pageRowCount: String(PAGE_SIZE),
-      currentPageIndex: String(page),
-      totalRowCount: '0',
-      viewPageCount: '5',
-    });
-
-  // 1페이지로 전체 건수를 확인한 뒤, 나머지는 PAGE_BATCH 페이지씩 병렬로 받는다.
-  const first = await fetchPage(1);
-  const total = parseInt((first.dmParam && first.dmParam.totalRowCount) || '0', 10);
-  rows.push(...(first.dsNpayDamtPubList || []));
-  const pagesNeeded = Math.min(Math.ceil(total / PAGE_SIZE), Math.ceil(MAX_ROWS / PAGE_SIZE));
-  for (let start = 2; start <= pagesNeeded; start += PAGE_BATCH) {
-    const batch = [];
-    for (let p = start; p < Math.min(start + PAGE_BATCH, pagesNeeded + 1); p++) batch.push(fetchPage(p));
-    const results = await Promise.all(batch);
-    for (const d of results) rows.push(...(d.dsNpayDamtPubList || []));
-    if (rows.length >= MAX_ROWS) break;
-  }
-  if (rows.length > MAX_ROWS) rows.length = MAX_ROWS;
-
-  // 공시 기준년월: 가장 많은 행의 pubYm
-  const ymCount = {};
-  for (const r of rows) if (r.pubYm) ymCount[r.pubYm] = (ymCount[r.pubYm] || 0) + 1;
-  const pubYm = Object.entries(ymCount).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
-  return { total, rows, pubYm, fetchedAt: new Date().toISOString() };
 }
 
 async function getPrices(params, { force = false } = {}) {
@@ -138,6 +81,94 @@ function prunePriceCache() {
   if (priceCache.size <= 300) return;
   const entries = [...priceCache.entries()].filter(([, v]) => !v.promise).sort((a, b) => a[1].at - b[1].at);
   for (const [k] of entries.slice(0, priceCache.size - 300)) priceCache.delete(k);
+}
+
+// ---------------- 사전 생성 정적 캐시 (3단계) ----------------
+// scripts/build-static-cache.js 가 만든 public/data/static/manifest.json 과
+// 지역·항목별 경량 JSON 을 그대로 서빙한다. 파일이 없는 조합은 null → 실시간 폴백.
+const STATIC_DIR = path.join(DATA_DIR, 'static');
+let staticManifest = null;
+
+function staticCodesHash(codes) {
+  const sorted = [...codes].sort().join(',');
+  return crypto.createHash('sha1').update(sorted).digest('hex').slice(0, 16);
+}
+
+function staticRequestKey(sidoCd, sgguCd, codes) {
+  return sidoCd + '|' + (sgguCd || '') + '|' + staticCodesHash(codes);
+}
+
+function loadStaticManifest() {
+  if (staticManifest) return staticManifest;
+  const map = new Map();
+  let generatedAt = null;
+  let updatedAt = null;
+  try {
+    const m = JSON.parse(fs.readFileSync(path.join(STATIC_DIR, 'manifest.json'), 'utf8'));
+    for (const e of m.entries || []) if (e && e.key) map.set(e.key, e);
+    generatedAt = m.generatedAt || null;
+    updatedAt = m.updatedAt || null;
+  } catch (e) {
+    // 정적 캐시가 없으면 실시간 조회만으로 동작한다.
+  }
+  staticManifest = { map, generatedAt, updatedAt };
+  return staticManifest;
+}
+
+// 파일 경로 → { rows(펼친 경량 행 배열), total, pubYm, updatedAt, builtAt, summary } | null
+const staticFileCache = new Map();
+
+function loadStaticFile(entry) {
+  if (!entry || !entry.file) return null;
+  if (staticFileCache.has(entry.file)) return staticFileCache.get(entry.file);
+  let loaded = null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(DATA_DIR, entry.file), 'utf8'));
+    const columns = raw.columns || LIGHT_COLUMNS;
+    const pubYm = raw.pubYm || entry.pubYm || null;
+    const rows = (raw.rows || []).map((arr) => arrayToLightRow(arr, columns, pubYm));
+    loaded = {
+      total: raw.total != null ? raw.total : rows.length,
+      rows,
+      pubYm,
+      summary: raw.summary || null,
+      builtAt: raw.builtAt || null,
+      updatedAt: raw.updatedAt || entry.updatedAt || null,
+    };
+  } catch (e) {
+    console.error('정적 캐시 읽기 실패:', entry.file, e.message);
+    loaded = null;
+  }
+  staticFileCache.set(entry.file, loaded);
+  return loaded;
+}
+
+// 지역+항목 정적 JSON 이 있으면 즉시 돌려준다. 없으면 null.
+function getStaticPrices({ sidoCd, sgguCd, npayCds, sortOrd }) {
+  if (sortOrd && sortOrd !== 'minPrcUp') return null; // 정적 파일은 최저가 낮은 순으로 저장
+  if (sgguCd) return null; // 시군구별 파일은 두지 않는다 (요청 시 실시간 조회)
+  const codes = String(npayCds || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (codes.length === 0) return null;
+  const entry = loadStaticManifest().map.get(staticRequestKey(sidoCd, '', codes));
+  if (!entry) return null;
+  const loaded = loadStaticFile(entry);
+  if (!loaded) return null;
+  return {
+    total: loaded.total,
+    rows: loaded.rows,
+    pubYm: loaded.pubYm,
+    summary: loaded.summary,
+    fetchedAt: loaded.builtAt,
+    cached: true,
+    cachedStatic: true,
+    staticUpdatedAt: loaded.updatedAt,
+    itemCode: entry.itemCode || null,
+    itemName: entry.itemName || null,
+    sidoNm: entry.sidoNm || null,
+  };
 }
 
 // ---------------- 응답 도우미 ----------------
@@ -343,11 +374,14 @@ const server = http.createServer(async (req, res) => {
 
     if (p === '/api/health') {
       const meta = loadDataJson('meta.json');
+      const sm = loadStaticManifest();
       return sendJson(req, res, 200, {
         ok: true,
         builtAt: meta && meta.generatedAt,
         startedAt: STARTED_AT, // 배포(재시작) 반영 확인용
         cacheSize: priceCache.size,
+        staticCombos: sm.map.size,
+        staticUpdatedAt: sm.updatedAt,
       });
     }
 
@@ -393,7 +427,11 @@ const server = http.createServer(async (req, res) => {
       if (!/^[0-9A-Za-z_,]+$/.test(npayCds.join(',')) || !/^[0-9]{2}$/.test(sidoCd) || (sgguCd && !/^[0-9]{6}$/.test(sgguCd))) {
         return sendJson(req, res, 400, { error: '잘못된 조회 조건입니다.' });
       }
-      const data = await getPrices({ sidoCd, sgguCd, npayCds: npayCds.join(','), sortOrd });
+      const query = { sidoCd, sgguCd, npayCds: npayCds.join(','), sortOrd };
+      // 3단계: 사전 생성 정적 JSON 이 있으면 즉시 서빙 (~0.3초). 없으면 1·2단계 실시간 조회.
+      const stat = getStaticPrices(query);
+      if (stat) return sendJson(req, res, 200, stat, 'public, max-age=300');
+      const data = await getPrices(query);
       prunePriceCache();
       return sendJson(req, res, 200, data, 'public, max-age=300');
     }

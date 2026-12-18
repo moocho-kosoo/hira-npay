@@ -9,6 +9,7 @@
 - **항목 찾기**: 963개 비급여 항목 카탈로그를 브라우저에 미리 받아 두고 즉시 검색합니다(서버 왕복 없음). 큰 항목을 고르면 세부 항목 전체(예: 치과임플란트 → 7개)를 한 번에 조회합니다.
 - **지역 선택**: 16개 시도·256개 시군구 목록도 정적 데이터라 바로 뜹니다.
 - **가격 요약 카드**: 총 건수, 최저가, 중앙값, 평균, 최고가와 "최저가 병원이 평균보다 얼마나 낮은지"를 보여 줍니다.
+- **인기 지역·항목 정적 캐시**: 자주 찾는 44개 조합(SEO 30개 + 서울·경기 추가 14개)은 미리 만들어 둔 경량 JSON으로 바로(목표 0.3초) 보여 주고, 화면에 공시 기준년월과 `데이터 기준일`을 표시합니다. 목록에 없는 조합은 실시간 조회로 폴백합니다.
 - **병원 3곳 비교**: 병원 카드에서 최대 3곳을 골라 최저가·최고가·중앙값 대비·주소·전화를 나란히 봅니다.
 - **원터치 행동**: 병원 카드에서 전화(`tel:`), 길찾기(네이버 지도), 가격표 공유(텍스트·이미지)를 바로 실행합니다.
 - **즐겨찾기·최근 조회**: 기기(localStorage)에만 저장됩니다.
@@ -20,8 +21,10 @@
 
 ```
 server.js                 정적 파일 + API 서버 (의존성 없음)
-lib/hira.js               심평원 API 클라이언트 (서버·빌드 스크립트 공용)
+lib/hira.js               심평원 API 클라이언트 (keep-alive·IPv4·5회 백오프 재시도)
+lib/collect.js            가격 수집 공통 로직 (pageRowCount 2000·하위코드 3~4그룹 분할 병렬·중복 제거·요약)
 scripts/build-data.js     시도/시군구·항목 카탈로그·SEO 페이지·사이트맵 생성
+scripts/build-static-cache.js  인기 44개 조합 정적 가격 JSON 생성 (바뀐 파일만 교체·실패 시 기존 파일 유지)
 scripts/sync-app.js       public/ → app/www/ 동기화 (Capacitor 번들)
 public/
   index.html app.js style.css   화면 (단일 페이지)
@@ -29,6 +32,7 @@ public/
   manifest.webmanifest sw.js    PWA
   icons/                        앱 아이콘 192·512·maskable
   data/                         regions.json items.json meta.json (빌드 산출물)
+  data/static/                  인기 지역·항목 정적 가격 JSON + manifest.json (빌드 산출물)
   r/{지역}/{항목}.html          SEO 정적 페이지 (빌드 산출물)
   robots.txt sitemap.xml        (sitemap은 빌드 산출물)
 app/                      Capacitor 안드로이드 프로젝트
@@ -37,7 +41,7 @@ play-store/               스토어 자산·체크리스트 초안
 
 ### 서버가 하는 일
 
-- `/api/prices`: 심평원에 가격을 물어 100건씩 페이지를 넘기며 모읍니다(최대 2,000건). 결과는 메모리에 6시간 캐시하고, 같은 조회가 동시에 들어오면 한 번만 심평원에 갑니다. 응답은 gzip으로 압축합니다.
+- `/api/prices`: 요청한 지역+항목 조합이 `public/data/static/` 정적 캐시에 있으면 즉시 서빙합니다(응답에 `cachedStatic: true`, `staticUpdatedAt`). 없으면 심평원 실시간 조회로 폴백합니다: 한 번에 2,000건(`pageRowCount`)씩 받고, 2,000건이 넘을 때만 추가 페이지를 받습니다. 하위코드가 12개 이상인 항목(MRI 78개 등)은 코드를 3~4그룹으로 나눠 동시에 호출합니다(`maxSockets` 5). 일부 그룹·페이지라도 실패하면 부분 결과를 내보내지 않고 503 한글 안내를 반환하거나, 완결된 이전 캐시만 돌려줍니다. 실시간 결과는 메모리에 6시간 캐시하고, 같은 조회가 동시에 들어오면 한 번만 심평원에 갑니다. 응답은 gzip으로 압축합니다.
 - `/api/sido`, `/api/sggu`, `/api/items`: 정적 데이터(`public/data/`)에서 바로 답합니다.
 - `/api/report`: 정보 오류 신고를 받아 `var/reports.ndjson`에 남깁니다.
 - `/api/health`: 상태·데이터 빌드 시각.
@@ -56,6 +60,7 @@ node server.js            # http://localhost:3000 (PORT 환경변수로 변경)
 ```bash
 node scripts/build-data.js         # 시도·시군구 + 항목 카탈로그
 node scripts/build-data.js --seo   # 위 + SEO 페이지·사이트맵 (심평원 조회 30회)
+node scripts/build-static-cache.js # 인기 44개 조합 정적 가격 JSON (바뀐 파일만 교체)
 node scripts/sync-app.js           # 앱 번들(app/www) 동기화
 ```
 
@@ -79,5 +84,5 @@ Render 무료 플랜(https://hira-npay.onrender.com)에서 `node server.js`로 �
 ## 데이터 한계
 
 - 심평원 공시 자료는 월 단위로 갱신되며, 모든 기관이 모든 항목을 공시하지는 않습니다(항목별 공시 기관 수 차이).
-- 서버는 한 번에 2,000건까지만 모읍니다. 시도 전체처럼 결과가 큰 조회는 상위 2,000건만 표시합니다.
+- 서버는 한 조회에서 최대 24,000행(2,000행 × 12페이지)까지 받습니다. 그보다 큰 조회는 부분 결과를 표시하지 않고 오류로 안내합니다. 시도 전체처럼 결과가 큰 조회는 정적 캐시(인기 44개 조합)에서는 전체 행을 그대로 보여 줍니다.
 - 정보 오류 신고는 서버 파일(`var/reports.ndjson`)에 쌓입니다. Render 무료 플랜은 디스크가 임시라 재배포 시 사라지므로, 운영 단계에서는 별도 접수 채널(메일·폼)을 정하는 편이 좋습니다.

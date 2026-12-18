@@ -14,7 +14,7 @@ const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 const FAV_KEY = 'hira-favorites-v2';
 const RECENT_KEY = 'hira-recent-v2';
 const REGION_KEY = 'hira-region-v1';
-const PRICE_CACHE_KEY = 'hira-price-cache-v2';
+const PRICE_CACHE_KEY = 'hira-price-cache-v3';
 const PRICE_CACHE_TTL = 12 * 60 * 60 * 1000; // 12시간
 const PRICE_CACHE_MAX = 4;
 
@@ -420,13 +420,22 @@ function readPriceCache(key) {
   try {
     const all = JSON.parse(localStorage.getItem(PRICE_CACHE_KEY) || '{}');
     const hit = all[key];
-    if (hit && Date.now() - hit.at < PRICE_CACHE_TTL) return hit;
+    if (hit && hit.data && Date.now() - hit.at < PRICE_CACHE_TTL) {
+      // 저장된 행이 전체 건수를 다 담고 있을 때만 쓴다 (일부만 저장된 결과로 요약을 만들지 않게)
+      const rows = hit.data.rows || [];
+      const total = hit.data.total == null ? rows.length : Number(hit.data.total);
+      if (rows.length >= total) return hit;
+    }
   } catch (e) {}
   return null;
 }
 
 function writePriceCache(key, payload) {
   try {
+    const payloadRows = payload.rows || [];
+    const payloadTotal = payload.total == null ? payloadRows.length : Number(payload.total);
+    // 600건을 넘거나 일부 행만 받은 결과는 저장하지 않는다 (나중에 잘못된 요약을 보여 주지 않게)
+    if (payloadRows.length > 600 || payloadTotal > payloadRows.length) return;
     const all = JSON.parse(localStorage.getItem(PRICE_CACHE_KEY) || '{}');
     all[key] = {
       at: Date.now(),
@@ -435,7 +444,7 @@ function writePriceCache(key, payload) {
         pubYm: payload.pubYm,
         cachedStatic: !!payload.cachedStatic,
         staticUpdatedAt: payload.staticUpdatedAt || null,
-        rows: (payload.rows || []).slice(0, 600).map((r) => ({
+        rows: payloadRows.map((r) => ({
           yadmNm: r.yadmNm, clCdNm: r.clCdNm, npayCdNm: r.npayCdNm,
           minPrc: r.minPrc, maxPrc: r.maxPrc, addr: r.addr,
           yadmGdTelnoTxt: r.yadmGdTelnoTxt, pubYm: r.pubYm,

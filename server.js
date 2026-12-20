@@ -229,6 +229,8 @@ function sendText(req, res, status, text, type) {
 }
 
 function cacheControlFor(urlPath, ext) {
+  // robots.txt·sitemap.xml 은 크롤러가 자주 다시 읽는다. 길게 캐시하면 크롤링 정책이 바뀌었을 때 반영이 늦어진다.
+  if (urlPath === '/robots.txt' || urlPath === '/sitemap.xml') return 'public, max-age=600';
   if (urlPath.startsWith('/data/')) return 'public, max-age=604800'; // 빌드 산출물 (주 1회 갱신)
   if (urlPath.startsWith('/icons/')) return 'public, max-age=31536000, immutable';
   if (urlPath.startsWith('/r/')) return 'public, max-age=3600';
@@ -257,8 +259,19 @@ function userFacingError(err) {
 }
 
 // ---------------- 정적 파일 ----------------
+// 잘못된 퍼센트 인코딩(예: /%E0%A4%A)처럼 클라이언트가 보낸 주소가 깨진 경우는
+// 서버 오류(500)가 아니라 400 Bad Request 로 돌려준다. 크롤러가 이런 주소를 건드려도
+// Search Console 에 5xx 로 잡히지 않는다.
+class BadRequestError extends Error {}
+
 function resolvePublic(urlPath) {
-  const rel = decodeURIComponent(urlPath).replace(/^\/+/, '');
+  let decoded;
+  try {
+    decoded = decodeURIComponent(urlPath);
+  } catch (e) {
+    throw new BadRequestError('주소 인코딩이 올바르지 않습니다.');
+  }
+  const rel = decoded.replace(/^\/+/, '');
   const filePath = path.resolve(PUBLIC_DIR, rel);
   if (!filePath.startsWith(PUBLIC_DIR + path.sep) && filePath !== PUBLIC_DIR) return null;
   return filePath;
@@ -299,6 +312,15 @@ function serveFile(req, res, filePath, cacheControl) {
 function serveStatic(req, res, urlPath) {
   let p = urlPath;
   if (p === '/') p = '/index.html';
+  // /r/{지역}/{항목}/ 처럼 끝에 슬래시가 붙으면 canonical 주소로 301 이동 (중복 URL 방지)
+  if (/^\/r\/[a-z-]+\/[a-z0-9-]+\/$/.test(p)) {
+    const target = p.replace(/\/$/, '');
+    const check = resolvePublic(target + '.html');
+    if (check && fs.existsSync(check)) {
+      res.writeHead(301, { Location: target, 'Cache-Control': 'public, max-age=3600' });
+      return res.end();
+    }
+  }
   // /r/{지역}/{항목} → /r/{지역}/{항목}.html
   if (/^\/r\/[a-z-]+\/[a-z0-9-]+$/.test(p)) p += '.html';
   if (p.endsWith('.html') || path.extname(p) === '') {
@@ -368,7 +390,12 @@ function handleReport(req, res) {
 // ---------------- 라우팅 ----------------
 const server = http.createServer(async (req, res) => {
   try {
-    const url = new URL(req.url, 'http://localhost');
+    let url;
+    try {
+      url = new URL(req.url, 'http://localhost');
+    } catch (e) {
+      throw new BadRequestError('요청 주소가 올바르지 않습니다.');
+    }
     const q = url.searchParams;
     const p = url.pathname;
 
@@ -444,6 +471,12 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Method Not Allowed');
   } catch (e) {
+    if (e instanceof BadRequestError) {
+      console.warn('[잘못된 요청]', req.method, req.url, e.message);
+      if (!res.headersSent) sendText(req, res, 400, '잘못된 요청 주소입니다.', 'text/plain; charset=utf-8');
+      else res.end();
+      return;
+    }
     // 원인은 서버 로그에만 남기고, 화면에는 사용자가 읽을 수 있는 안내를 보낸다.
     console.error('[요청 오류]', req.method, req.url, (e && (e.stack || e.message)) || e);
     if (!res.headersSent) {

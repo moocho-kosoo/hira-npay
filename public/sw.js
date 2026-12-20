@@ -2,7 +2,7 @@
 // 두 번째 방문부터는 서버가 잠들어 있어도 바로 뜨게 한다.
 'use strict';
 
-const VERSION = 'v8-2026-12-20';
+const VERSION = 'v9-2026-12-20';
 const SHELL_CACHE = 'hira-shell-' + VERSION;
 const DATA_CACHE = 'hira-data-' + VERSION;
 const API_CACHE = 'hira-api-' + VERSION;

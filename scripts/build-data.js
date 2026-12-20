@@ -349,6 +349,7 @@ ${seoContent.guideSection({ sidoNm, itemName, pubYm: snapshot.pubYm })}
 </dialog>
 
 <script>window.__BOOT__ = ${JSON.stringify(boot).replace(/</g, '\\u003c')};</script>
+<script src="/view-toggle.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

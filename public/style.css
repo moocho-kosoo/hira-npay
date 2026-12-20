@@ -324,6 +324,36 @@ button:disabled { opacity: .5; cursor: default; }
 footer { max-width: 1040px; margin: 0 auto; padding: 4px 14px 20px; color: var(--muted); font-size: .82rem; }
 footer a { color: var(--brand-ink); }
 
+@media (max-width: 640px) {
+  /* SEO 가격표: 가로 스크롤 표 대신 병원 카드로 */
+  .table-wrap:has(.seo-table) { overflow-x: visible; }
+  .seo-table, .seo-table tbody, .seo-table tr, .seo-table td { display: block; width: 100%; }
+  .seo-table thead { display: none; }
+  .seo-table tr {
+    position: relative;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 12px 14px 10px 44px;
+    margin-bottom: 10px;
+    background: var(--card);
+  }
+  .seo-table td { border-bottom: none; padding: 1px 0; }
+  .seo-table td.rank {
+    position: absolute; left: 14px; top: 14px;
+    width: 22px; text-align: center;
+    font-weight: 700; color: var(--brand-ink);
+  }
+  .seo-table td.name { font-size: 1rem; font-weight: 700; line-height: 1.35; }
+  .seo-table td:nth-child(3), .seo-table td:nth-child(4) { display: none; }
+  .seo-table td.num { text-align: left; display: inline-block; width: auto; }
+  .seo-table td.price-min { font-size: 1.12rem; margin-top: 4px; }
+  .seo-table td.price-min::before { content: "최저 "; font-size: .78rem; font-weight: 600; color: var(--muted); }
+  .seo-table td.num:not(.price-min)::before { content: " ~ 최고 "; font-size: .78rem; color: var(--muted); }
+  .seo-table td.addr { min-width: 0; font-size: .84rem; margin-top: 4px; }
+  .seo-table td.tel { font-size: .88rem; }
+  .seo-table td.tel a { color: var(--brand-ink); font-weight: 600; }
+}
+
 @media (max-width: 480px) {
   :root { --source-h: 66px; }
   .source-bar { font-size: .7rem; line-height: 1.35; gap: 6px; }
